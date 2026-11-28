@@ -55,4 +55,10 @@ The certificate name and the bundle identifier (`com.screenie.recorder`) keep th
 | `build.sh` | Builds, signs and installs the app |
 | `AppIcon.icns` | The app icon |
 | `Tools/make-icon.swift` | Redraws the icon as `AppIcon.iconset` (convert with `iconutil`) |
-| `Screen-o.html` | HTML version of the recorder that installs from the Claude desktop app |
+| `Screen-o.html` | A separate, simpler version of the recorder built as a Claude artifact (see below) |
+
+### The artifact version
+
+`Screen-o.html` is a single-file version of Screen-o that runs as a Claude artifact and installs as an app from the Claude desktop app on a Mac. The Swift app doesn't use it, and `build.sh` doesn't touch it.
+
+It is more basic than the Swift app: it records the screen, a window or an area with the microphone by driving macOS's built-in `screencapture`, saves `.mov` files, and copies the Drive link in the same way. It has no camera bubble, pause, or quality options, and its shortcut is ⌥⇧R.
