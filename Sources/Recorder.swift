@@ -1,0 +1,283 @@
+import AVFoundation
+import AppKit
+import ScreenCaptureKit
+
+enum CaptureTarget {
+    case screen(CGDirectDisplayID)
+    case area(CGRect)        // global Core Graphics coordinates (top-left origin)
+    case window(CGWindowID)
+}
+
+struct CaptureOptions {
+    var microphone = true
+    var microphoneID: String?            // nil = system default
+    var systemAudio = false
+    var maxHeight: Int?                  // nil = full resolution
+    var framesPerSecond = 30
+    var clickHighlights = false
+    var hideDesktopIcons = false
+    var background: CGColor?             // window mode: solid colour behind the app
+    var excluded: Set<CGWindowID> = []   // our own controls
+}
+
+enum RecorderError: LocalizedError {
+    case noDisplay, windowGone, notRecording, noOutput, stitchFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .noDisplay: return "No display is available to record."
+        case .windowGone: return "That window is no longer available."
+        case .notRecording: return "Nothing is being recorded."
+        case .noOutput: return "The recording came out empty."
+        case .stitchFailed: return "The paused sections couldn't be joined into one video."
+        }
+    }
+}
+
+/// Records with ScreenCaptureKit. Pausing ends the current file and resuming starts
+/// another; `stop()` joins the pieces into a single video.
+@MainActor
+final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
+    private var stream: SCStream?
+    private var output: SCRecordingOutput?
+    private var finished = false
+    private var segments: [URL] = []
+    private var target: CaptureTarget?
+    private var options = CaptureOptions()
+    private var outputSize: (width: Int, height: Int)?   // fixed after the first segment so pieces match
+
+    /// Padding, in points, around a window recorded on a solid background.
+    static let backgroundPadding: CGFloat = 56
+
+    /// Called when the stream ends on its own (e.g. "Stop Sharing" in the menu bar).
+    var onUnexpectedStop: (() -> Void)?
+
+    func start(target: CaptureTarget, options: CaptureOptions) async throws {
+        self.target = target
+        self.options = options
+        segments = []
+        outputSize = nil
+        do {
+            try await startSegment()
+        } catch {
+            self.target = nil
+            throw error
+        }
+    }
+
+    func pause() async { await finishSegment() }
+
+    func resume() async throws {
+        guard target != nil else { throw RecorderError.notRecording }
+        try await startSegment()
+    }
+
+    /// Stops capture and returns the finished temporary file.
+    func stop() async throws -> URL {
+        guard target != nil else { throw RecorderError.notRecording }
+        await finishSegment()
+        target = nil
+        let pieces = segments.filter { Self.fileSize($0) > 0 }
+        segments = []
+        guard let first = pieces.first else { throw RecorderError.noOutput }
+        return pieces.count == 1 ? first : try await stitch(pieces)
+    }
+
+    /// Stops capture and throws the footage away.
+    func cancel() async {
+        await finishSegment()
+        target = nil
+        segments.forEach { try? FileManager.default.removeItem(at: $0) }
+        segments = []
+    }
+
+    // MARK: Segments
+
+    private func startSegment() async throws {
+        guard let target else { throw RecorderError.notRecording }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        guard let fallback = content.displays.first else { throw RecorderError.noDisplay }
+
+        func findDisplay(containing rect: CGRect) -> SCDisplay {
+            let mid = CGPoint(x: rect.midX, y: rect.midY)
+            return content.displays.first { $0.frame.contains(mid) } ?? fallback
+        }
+        func local(_ rect: CGRect, in display: SCDisplay) -> CGRect {
+            rect.intersection(display.frame)
+                .offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
+                .integral
+        }
+
+        var hidden = content.windows.filter { options.excluded.contains($0.windowID) }
+        if options.hideDesktopIcons {
+            // Finder draws desktop icons in windows that sit below the normal window layer.
+            hidden += content.windows.filter {
+                $0.owningApplication?.bundleIdentifier == "com.apple.finder" && $0.windowLayer < 0
+            }
+        }
+
+        let config = SCStreamConfiguration()
+        let display: SCDisplay
+        let filter: SCContentFilter
+        var sourceRect: CGRect?
+
+        switch target {
+        case .screen(let id):
+            display = content.displays.first { $0.displayID == id } ?? fallback
+            filter = SCContentFilter(display: display, excludingWindows: hidden)
+        case .area(let rect):
+            display = findDisplay(containing: rect)
+            filter = SCContentFilter(display: display, excludingWindows: hidden)
+            sourceRect = local(rect, in: display)
+        case .window(let id):
+            guard let window = content.windows.first(where: { $0.windowID == id }) else {
+                throw RecorderError.windowGone
+            }
+            display = findDisplay(containing: window.frame)
+            let ownPID = ProcessInfo.processInfo.processIdentifier
+            if let owner = window.owningApplication {
+                // The whole app (so its menus and sheets show) plus Screen-o's camera bubble.
+                let me = content.applications.filter { $0.processID == ownPID }
+                filter = SCContentFilter(display: display, including: [owner] + me, exceptingWindows: hidden)
+            } else {
+                let mine = content.windows.filter {
+                    $0.owningApplication?.processID == ownPID && !options.excluded.contains($0.windowID)
+                }
+                filter = SCContentFilter(display: display, including: [window] + mine)
+            }
+            let padding = options.background == nil ? 0 : Self.backgroundPadding
+            sourceRect = local(window.frame.insetBy(dx: -padding, dy: -padding), in: display)
+            config.backgroundColor = options.background ?? CGColor(gray: 0, alpha: 1)
+        }
+
+        if outputSize == nil {
+            let scale = CGFloat(filter.pointPixelScale)
+            let points = sourceRect?.size ?? display.frame.size
+            var width = points.width * scale
+            var height = points.height * scale
+            if let maxHeight = options.maxHeight, height > CGFloat(maxHeight) {
+                width *= CGFloat(maxHeight) / height
+                height = CGFloat(maxHeight)
+            }
+            outputSize = (Self.even(width), Self.even(height))
+        }
+
+        config.width = outputSize?.width ?? 1920
+        config.height = outputSize?.height ?? 1080
+        config.scalesToFit = true
+        if let sourceRect { config.sourceRect = sourceRect }
+        config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, options.framesPerSecond)))
+        config.showsCursor = true
+        config.showMouseClicks = options.clickHighlights
+        config.queueDepth = 6
+        config.capturesAudio = options.systemAudio
+        config.excludesCurrentProcessAudio = true
+        config.captureMicrophone = options.microphone
+        if options.microphone, let id = options.microphoneID { config.microphoneCaptureDeviceID = id }
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Screen-o", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent(UUID().uuidString + ".mp4")
+
+        let recording = SCRecordingOutputConfiguration()
+        recording.outputURL = url
+        recording.outputFileType = .mp4
+        recording.videoCodecType = .h264
+
+        let output = SCRecordingOutput(configuration: recording, delegate: self)
+        let stream = SCStream(filter: filter, configuration: config, delegate: self)
+        try stream.addRecordingOutput(output)
+        finished = false
+        try await stream.startCapture()
+
+        self.stream = stream
+        self.output = output
+        segments.append(url)
+    }
+
+    private func finishSegment() async {
+        guard let stream else { return }
+        self.stream = nil
+        try? await stream.stopCapture()   // throws if the stream already ended; the file is still valid
+
+        // Give the writer a moment to finalize the file.
+        for _ in 0..<50 where !finished {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        output = nil
+    }
+
+    /// Joins the pieces without re-encoding.
+    private func stitch(_ urls: [URL]) async throws -> URL {
+        let composition = AVMutableComposition()
+        var video: AVMutableCompositionTrack?
+        var audio: [AVMutableCompositionTrack] = []
+        var cursor = CMTime.zero
+
+        for url in urls {
+            let asset = AVURLAsset(url: url)
+            guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+                  let range = try? await track.load(.timeRange) else { continue }
+            if video == nil {
+                video = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
+            }
+            try video?.insertTimeRange(range, of: track, at: cursor)
+
+            let sounds = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+            for (index, sound) in sounds.enumerated() {
+                if audio.count <= index,
+                   let added = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+                    audio.append(added)
+                }
+                guard index < audio.count, let soundRange = try? await sound.load(.timeRange) else { continue }
+                let length = CMTimeMinimum(soundRange.duration, range.duration)
+                try? audio[index].insertTimeRange(CMTimeRange(start: soundRange.start, duration: length), of: sound, at: cursor)
+            }
+            cursor = cursor + range.duration
+        }
+
+        guard video != nil,
+              let export = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough) else {
+            throw RecorderError.stitchFailed
+        }
+        let joined = urls[0].deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".mp4")
+        do {
+            try await export.export(to: joined, as: .mp4)
+        } catch {
+            NSLog("Screen-o: joining failed: \(error.localizedDescription)")
+            throw RecorderError.stitchFailed
+        }
+        urls.forEach { try? FileManager.default.removeItem(at: $0) }
+        return joined
+    }
+
+    private static func even(_ value: CGFloat) -> Int {
+        max(2, Int(value.rounded()) / 2 * 2)
+    }
+
+    private static func fileSize(_ url: URL) -> Int {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.intValue ?? 0
+    }
+
+    // MARK: Delegates (called off the main thread)
+
+    nonisolated func stream(_ stream: SCStream, didStopWithError error: Error) {
+        Task { @MainActor in
+            guard self.stream === stream else { return }
+            self.onUnexpectedStop?()
+        }
+    }
+
+    nonisolated func recordingOutputDidFinishRecording(_ recordingOutput: SCRecordingOutput) {
+        Task { @MainActor in
+            if self.output === recordingOutput { self.finished = true }
+        }
+    }
+
+    nonisolated func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: Error) {
+        NSLog("Screen-o: recording failed: \(error.localizedDescription)")
+        Task { @MainActor in
+            if self.output === recordingOutput { self.finished = true }
+        }
+    }
+}

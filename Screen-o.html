@@ -1,0 +1,600 @@
+<title>Screen-o</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<script type="application/json" id="claude-artifacts-manifest">{"permissions":["full-access","overlay","menu-bar","shortcuts","notifications"]}</script>
+<style>
+  /* Layout: one floating pill of controls, bottom-centre of the screen; a small card
+     in the corner once a recording is saved. Everything else stays out of the way. */
+  :root {
+    --bg: #f3f2f5;
+    --surface: #ffffff;
+    --surface-2: #ebe9ef;
+    --fg: #1d1b22;
+    --muted: #6a6672;
+    --line: rgba(29, 27, 34, 0.14);
+    --accent: #e8472f;
+    --accent-fg: #ffffff;
+    --ok: #1f9d55;
+    --warn: #b7791f;
+    --shadow: 0 10px 30px rgba(20, 16, 30, 0.28);
+    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #17161b; --surface: #26242c; --surface-2: #34313c; --fg: #f3f1f6; --muted: #a39fad;
+      --line: rgba(255, 255, 255, 0.16); --accent: #f0563f; --accent-fg: #ffffff; --ok: #45c47c; --warn: #e0a84a;
+      --shadow: 0 10px 30px rgba(0, 0, 0, 0.55); color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #17161b; --surface: #26242c; --surface-2: #34313c; --fg: #f3f1f6; --muted: #a39fad;
+    --line: rgba(255, 255, 255, 0.16); --accent: #f0563f; --accent-fg: #ffffff; --ok: #45c47c; --warn: #e0a84a;
+    --shadow: 0 10px 30px rgba(0, 0, 0, 0.55); color-scheme: dark;
+  }
+
+  html, body { height: 100%; }
+  body {
+    background: var(--bg); color: var(--fg); font-family: var(--font); font-size: 14px; line-height: 1.45;
+    padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+    box-sizing: border-box; -webkit-font-smoothing: antialiased; user-select: none; -webkit-user-select: none;
+  }
+  body.overlay { background: transparent; padding: 0; overflow: hidden; }
+  *, *::before, *::after { box-sizing: border-box; }
+  button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+  /* ---------- the control bar ---------- */
+  .bar {
+    display: inline-flex; align-items: center; gap: 8px; height: 56px; padding: 0 10px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 28px; box-shadow: var(--shadow);
+    app-region: drag; -webkit-app-region: drag; max-width: 100%;
+  }
+  .bar button { app-region: no-drag; -webkit-app-region: no-drag; }
+  .ic { width: 36px; height: 36px; border-radius: 18px; display: grid; place-items: center; color: var(--fg); }
+  .ic:hover { background: var(--surface-2); }
+  .ic[aria-pressed="false"] { color: var(--muted); }
+  .seg { display: flex; gap: 2px; padding: 3px; background: var(--surface-2); border-radius: 21px; }
+  .seg .ic[aria-checked="true"] { background: var(--fg); color: var(--surface); }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 12px; border-radius: 18px;
+    color: var(--fg); min-width: 0; max-width: 170px;
+  }
+  .chip:hover { background: var(--surface-2); }
+  .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip.unset { color: var(--accent); }
+  .rec {
+    display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 16px; border-radius: 19px;
+    background: var(--accent); color: var(--accent-fg); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .rec:hover { filter: brightness(1.07); }
+  .rec:disabled { opacity: 0.55; cursor: default; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
+  .sq { width: 10px; height: 10px; border-radius: 2px; background: currentColor; }
+  .note {
+    margin: 8px 0 0; padding: 6px 12px; border-radius: 12px; background: var(--surface); border: 1px solid var(--line);
+    color: var(--fg); font-size: 12px; max-width: 560px; text-align: center; box-shadow: var(--shadow);
+  }
+
+  /* ---------- views ---------- */
+  #v-bar { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: flex-start; padding: 14px 20px 0; }
+
+  #v-pick { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.32); cursor: crosshair; overflow: hidden; }
+  #v-pick.window { cursor: pointer; }
+  #v-pick.has-sel { background: transparent; }
+  #sel { position: absolute; border: 2px dashed #ffffff; box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.32); pointer-events: none; }
+  #v-pick.window #sel { border: 2px solid var(--accent); background: rgba(232, 71, 47, 0.12); }
+  .hint {
+    position: absolute; top: 56px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 12px;
+    padding: 8px 8px 8px 18px; border-radius: 22px; background: rgba(20, 18, 24, 0.82); color: #ffffff; font-weight: 600; white-space: nowrap;
+  }
+  .hint button { padding: 5px 12px; border-radius: 14px; background: rgba(255, 255, 255, 0.18); color: #ffffff; font-weight: 500; }
+
+  #v-result { height: 100%; padding: 14px 18px 18px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow);
+    padding: 14px; display: flex; flex-direction: column; gap: 12px; app-region: drag; -webkit-app-region: drag;
+  }
+  .card button, .card .link { app-region: no-drag; -webkit-app-region: no-drag; }
+  .status { display: flex; gap: 10px; align-items: flex-start; }
+  .status .mark { width: 22px; height: 22px; flex: none; display: grid; place-items: center; }
+  .status h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .status p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+  .status > div { min-width: 0; flex: 1; }
+  .spin { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--fg); animation: spin 0.8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } }
+  .link {
+    font-family: var(--mono); font-size: 11px; color: var(--muted); padding: 7px 10px; border-radius: 10px; background: var(--surface-2);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; -webkit-user-select: text;
+  }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .act {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; border-radius: 17px;
+    background: var(--surface-2); font-size: 12.5px; font-weight: 500;
+  }
+  .act:hover { filter: brightness(0.96); }
+  .act:disabled { opacity: 0.45; cursor: default; }
+  .act svg { width: 15px; height: 15px; }
+  .foot { display: flex; justify-content: space-between; align-items: center; }
+  .text { font-size: 12px; color: var(--muted); padding: 4px 6px; border-radius: 8px; }
+  .text:hover { color: var(--fg); background: var(--surface-2); }
+  .text.primary { color: var(--accent); font-weight: 600; }
+
+  /* ---------- landing + setup (ordinary window) ---------- */
+  .page { max-width: 560px; margin: 0 auto; padding-block: 48px 40px; display: flex; flex-direction: column; gap: 22px; user-select: text; -webkit-user-select: text; }
+  .page h1 { margin: 0; font-size: 30px; letter-spacing: -0.02em; line-height: 1.15; text-wrap: balance; }
+  .page p { margin: 0; color: var(--muted); font-size: 15px; max-width: 60ch; }
+  .demo { display: flex; justify-content: center; padding: 26px 12px; border-radius: 18px; background: var(--surface-2); overflow-x: auto; }
+  .demo .bar { pointer-events: none; }
+  .steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; counter-reset: step; }
+  .steps li { display: flex; gap: 12px; align-items: baseline; counter-increment: step; }
+  .steps li::before { content: counter(step); font-variant-numeric: tabular-nums; font-weight: 600; color: var(--accent); width: 1ch; flex: none; }
+  .steps b { font-weight: 600; }
+  .cta { align-self: flex-start; height: 40px; padding: 0 20px; border-radius: 20px; background: var(--accent); color: var(--accent-fg); font-weight: 600; }
+  .cta:hover { filter: brightness(1.07); }
+  .quiet { align-self: flex-start; height: 34px; padding: 0 14px; border-radius: 17px; background: var(--surface-2); }
+  .msg { color: var(--fg) !important; font-size: 13px !important; }
+</style>
+
+<!-- Shown in a browser or the Claude side panel, before the app is installed -->
+<main class="page" id="v-landing">
+  <h1>Record your screen. The Drive link is already on your clipboard.</h1>
+  <p>Screen-o is a small recorder that floats above your desktop. It saves each video into the Google Drive folder you choose and copies its share link the moment you stop.</p>
+  <div class="demo" aria-hidden="true">
+    <div class="bar">
+      <div class="seg">
+        <span class="ic" aria-checked="true"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/></svg></span>
+        <span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 9h18"/></svg></span>
+        <span class="ic"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2" stroke-dasharray="3 3"/></svg></span>
+      </div>
+      <span class="ic"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></span>
+      <span class="chip"><svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h3.6l2 2.2h7.4a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg><span>Recordings</span></span>
+      <span class="rec"><span class="dot"></span>Record</span>
+    </div>
+  </div>
+  <ol class="steps">
+    <li><span><b>Install it as an app</b> from the Claude desktop app, then allow the permissions it asks for.</span></li>
+    <li><span><b>Pick a folder</b> inside Google Drive. Anyone who can open that folder can watch what you record.</span></li>
+    <li><span><b>Record</b> your screen, one window, or an area. Stop from the menu bar and paste the link.</span></li>
+  </ol>
+  <button class="cta" id="install" hidden>Install as app</button>
+  <p id="landingNote">Screen-o only records from its desktop app, which you install from the Claude desktop app on a Mac.</p>
+</main>
+
+<!-- First run inside the app -->
+<main class="page" id="v-setup" hidden>
+  <h1>Let Screen-o record and save</h1>
+  <p>Screen-o needs to float above your windows, run the Mac's built-in screen recorder, and move finished videos into your Drive folder. macOS will also ask once for screen recording and microphone access.</p>
+  <button class="cta" id="grant">Allow and continue</button>
+  <button class="quiet" id="manage" hidden>Open permissions</button>
+  <p class="msg" id="setupNote" hidden></p>
+</main>
+
+<!-- The floating bar -->
+<section id="v-bar" hidden>
+  <div class="bar" id="idleBar">
+    <button class="ic" id="hide" title="Hide (bring back from the menu bar)" aria-label="Hide Screen-o"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <div class="seg" role="radiogroup" aria-label="What to record">
+      <button class="ic" role="radio" data-mode="screen" title="Entire screen" aria-label="Entire screen"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/></svg></button>
+      <button class="ic" role="radio" data-mode="window" title="One window" aria-label="One window"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 9h18"/></svg></button>
+      <button class="ic" role="radio" data-mode="area" title="Selected area" aria-label="Selected area"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2" stroke-dasharray="3 3"/></svg></button>
+    </div>
+    <button class="ic" id="mic" title="Microphone" aria-label="Microphone" aria-pressed="true"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/><path id="micSlash" d="M4 4l16 16" hidden/></svg></button>
+    <button class="chip" id="folder" title="Choose the Google Drive folder to save into"><svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h3.6l2 2.2h7.4a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg><span id="folderName">Choose folder</span></button>
+    <button class="rec" id="rec"><span class="dot"></span>Record</button>
+  </div>
+  <div class="bar" id="recBar" hidden>
+    <button class="rec" id="stop" title="Stop and save"><span class="sq"></span><span id="time">0:00</span></button>
+  </div>
+  <p class="note" id="note" hidden></p>
+</section>
+
+<!-- Full-screen picker for a window or an area -->
+<section id="v-pick" hidden>
+  <div id="sel" hidden></div>
+  <div class="hint"><span id="hintText">Drag to choose an area</span><button id="cancelPick">Cancel</button></div>
+</section>
+
+<!-- After a recording -->
+<section id="v-result" hidden>
+  <div class="card">
+    <div class="status">
+      <div class="mark" id="mark"><div class="spin"></div></div>
+      <div><h2 id="resTitle">Saving to Drive…</h2><p id="resSub"></p></div>
+    </div>
+    <div class="link" id="link" hidden></div>
+    <div class="grid">
+      <button class="act" id="openLink" disabled><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg>Open</button>
+      <button class="act" id="preview" disabled><svg viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></svg>Preview</button>
+      <button class="act" id="copy" disabled><svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/></svg>Copy link</button>
+      <button class="act" id="reveal" disabled><svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h3.6l2 2.2h7.4a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>Show in Finder</button>
+    </div>
+    <div class="foot">
+      <button class="text" id="trash" disabled>Move video to Trash</button>
+      <button class="text primary" id="again">New recording</button>
+    </div>
+  </div>
+</section>
+
+<script type="module">
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const q = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";   // quote for /bin/sh
+const VIEWS = ["landing", "setup", "bar", "pick", "result"];
+const DRIVE_ATTR = "com.google.drivefs.item-id#S";               // set by Google Drive for desktop
+const SHORTCUT = "Alt+Shift+R";
+
+const prefs = { mode: "screen", mic: true, folder: "" };
+try { Object.assign(prefs, JSON.parse(localStorage.getItem("screenie") || "{}")); } catch {}
+const savePrefs = () => { try { localStorage.setItem("screenie", JSON.stringify(prefs)); } catch {} };
+
+let desktop = null;
+let view = "landing";
+let rec = null;          // the recording in progress
+let last = null;         // { file, link } of the latest saved recording
+let pick = null;         // window/area picker state
+let busy = false;
+let canHide = false;     // true when the menu bar item or shortcut can bring the app back
+
+function show(name) {
+  view = name;
+  for (const v of VIEWS) $("v-" + v).hidden = v !== name;
+}
+function note(text) {
+  $("note").textContent = text || "";
+  $("note").hidden = !text;
+}
+const fmt = (s) => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
+const sh = (cmd, opts) => desktop.childProcess.exec(cmd, opts);
+
+// ---------- icons ----------
+function drawIcon() {
+  const c = document.createElement("canvas"); c.width = c.height = 256;
+  const g = c.getContext("2d");
+  g.fillStyle = "#e8472f"; g.beginPath(); g.roundRect(16, 16, 224, 224, 54); g.fill();
+  g.strokeStyle = "#ffffff"; g.lineWidth = 16; g.beginPath(); g.arc(128, 128, 62, 0, Math.PI * 2); g.stroke();
+  g.fillStyle = "#ffffff"; g.beginPath(); g.arc(128, 128, 32, 0, Math.PI * 2); g.fill();
+  return c.toDataURL("image/png");
+}
+function drawTray(filled) {
+  const c = document.createElement("canvas"); c.width = c.height = 36;
+  const g = c.getContext("2d");
+  g.strokeStyle = g.fillStyle = "#000000"; g.lineWidth = 3;
+  g.beginPath(); g.arc(18, 18, 13, 0, Math.PI * 2); g.stroke();
+  g.beginPath(); g.arc(18, 18, filled ? 8 : 5, 0, Math.PI * 2); g.fill();
+  return c.toDataURL("image/png");
+}
+
+// ---------- window placement ----------
+async function currentDisplay() {
+  const displays = await desktop.screen.getAllDisplays();
+  const p = await desktop.screen.getCursorScreenPoint().catch(() => null);
+  const hit = p && displays.find((d) => p.x >= d.bounds.x && p.x < d.bounds.x + d.bounds.width && p.y >= d.bounds.y && p.y < d.bounds.y + d.bounds.height);
+  return { display: hit || displays[0], count: displays.length };
+}
+async function placeBar() {
+  const { display } = await currentDisplay();
+  const a = display.workArea, w = Math.min(680, a.width), h = 124;
+  await desktop.window.setBounds({ x: Math.round(a.x + (a.width - w) / 2), y: Math.round(a.y + a.height - h - 16), width: w, height: h }).catch(() => {});
+}
+async function placeCard() {
+  const { display } = await currentDisplay();
+  const a = display.workArea, w = 400, h = 262;
+  await desktop.window.setBounds({ x: a.x + 12, y: Math.round(a.y + a.height - h - 12), width: w, height: h }).catch(() => {});
+}
+
+// ---------- menu bar item + shortcut ----------
+async function setTray() {
+  const recording = !!rec;
+  try {
+    await desktop.tray.set({
+      icon: drawTray(recording),
+      title: recording ? fmt((Date.now() - rec.started) / 1000) : "",
+      toolTip: recording ? "Click to stop recording" : "Show Screen-o",
+      click: () => (rec ? stopRecording() : desktop.window.show().catch(() => {})),
+    });
+    return true;
+  } catch { return false; }
+}
+
+// ---------- Google Drive ----------
+async function driveId(path) {
+  const r = await sh(`xattr -p ${q(DRIVE_ATTR)} ${q(path)}`).catch(() => null);
+  const id = r && r.code === 0 ? r.stdout.trim() : "";
+  return id && !id.startsWith("local-") ? id : "";
+}
+async function chooseFolder() {
+  note("");
+  const home = await desktop.os.homedir();
+  const cloud = home + "/Library/CloudStorage";
+  const start = (await desktop.fs.exists(cloud).catch(() => false)) ? ` default location (POSIX file ${JSON.stringify(cloud)})` : "";
+  const script = `POSIX path of (choose folder with prompt "Choose the Google Drive folder to save recordings in"${start})`;
+  const r = await sh(`osascript -e 'activate' -e ${q(script)}`).catch(() => null);
+  if (!r || r.code !== 0 || !r.stdout.trim()) return false;
+  prefs.folder = r.stdout.trim().replace(/\/+$/, "");
+  savePrefs(); renderBar();
+  if (!(await driveId(prefs.folder))) note("That folder isn't synced by Google Drive, so videos saved there won't get a link.");
+  return true;
+}
+
+// ---------- the bar ----------
+function renderBar() {
+  for (const b of document.querySelectorAll("#idleBar [data-mode]")) b.setAttribute("aria-checked", String(b.dataset.mode === prefs.mode));
+  $("mic").setAttribute("aria-pressed", String(prefs.mic));
+  $("micSlash").toggleAttribute("hidden", prefs.mic);
+  $("mic").title = prefs.mic ? "Microphone on" : "Microphone off";
+  const name = prefs.folder ? prefs.folder.split("/").pop() : "Choose folder";
+  $("folderName").textContent = name;
+  $("folder").classList.toggle("unset", !prefs.folder);
+  $("folder").title = prefs.folder ? "Saving to " + prefs.folder : "Choose the Google Drive folder to save into";
+  $("idleBar").hidden = !!rec; $("recBar").hidden = !rec;
+  $("hide").hidden = !canHide;
+}
+
+async function onRecord() {
+  if (busy || rec) return;
+  busy = true; note("");
+  try {
+    if (!prefs.folder && !(await chooseFolder())) return;
+    if (prefs.mode === "screen") {
+      const { display, count } = await currentDisplay();
+      await startRecording(count > 1 ? display.bounds : null);
+    } else {
+      await beginPick(prefs.mode);
+    }
+  } catch (e) {
+    note("Couldn't start: " + (e && e.message ? e.message : e));
+  } finally { busy = false; }
+}
+
+// ---------- window / area picker ----------
+async function listWindows(own) {
+  const script = `ObjC.import('CoreGraphics');
+    var l = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1|16, 0)));
+    JSON.stringify(l.filter(function(w){return w.kCGWindowLayer===0}).map(function(w){var b=w.kCGWindowBounds;return {x:b.X,y:b.Y,width:b.Width,height:b.Height}}));`;
+  const r = await sh("osascript -l JavaScript", { input: script }).catch(() => null);
+  let list = [];
+  try { list = JSON.parse(r.stdout.trim()); } catch {}
+  const same = (a, b) => Math.abs(a.x - b.x) < 3 && Math.abs(a.y - b.y) < 3 && Math.abs(a.width - b.width) < 3 && Math.abs(a.height - b.height) < 3;
+  return list.filter((w) => w.width >= 80 && w.height >= 80 && !same(w, own));   // front to back, minus our own bar
+}
+async function beginPick(mode) {
+  const own = await desktop.window.getBounds();
+  const { display } = await currentDisplay();
+  pick = { mode, windows: mode === "window" ? await listWindows(own) : [], origin: display.bounds, start: null, rect: null };
+  $("v-pick").className = mode;
+  $("sel").hidden = true;
+  $("hintText").textContent = mode === "window" ? "Click the window to record" : "Drag to choose an area";
+  show("pick");
+  await desktop.window.setBounds(display.bounds);
+  pick.origin = await desktop.window.getBounds();   // the system may keep us below the menu bar
+}
+async function endPick(rect) {
+  pick = null;
+  show("bar");
+  await placeBar();
+  if (rect) await startRecording(rect).catch((e) => note("Couldn't start: " + e.message));
+}
+function drawSel(r) {
+  const s = $("sel");
+  $("v-pick").classList.toggle("has-sel", !!r);
+  s.hidden = !r;
+  if (r) Object.assign(s.style, { left: r.x + "px", top: r.y + "px", width: r.width + "px", height: r.height + "px" });
+}
+function windowAt(e) {
+  const x = e.clientX + pick.origin.x, y = e.clientY + pick.origin.y;
+  const w = pick.windows.find((w) => x >= w.x && x < w.x + w.width && y >= w.y && y < w.y + w.height);
+  return w ? { x: w.x - pick.origin.x, y: w.y - pick.origin.y, width: w.width, height: w.height } : null;
+}
+$("v-pick").addEventListener("pointerdown", (e) => {
+  if (!pick || e.target.closest(".hint")) return;
+  if (e.button !== 0) return endPick(null);
+  if (pick.mode === "area") { pick.start = { x: e.clientX, y: e.clientY }; $("v-pick").setPointerCapture(e.pointerId); }
+});
+$("v-pick").addEventListener("pointermove", (e) => {
+  if (!pick) return;
+  if (pick.mode === "window") { pick.rect = windowAt(e); drawSel(pick.rect); }
+  else if (pick.start) {
+    pick.rect = { x: Math.min(pick.start.x, e.clientX), y: Math.min(pick.start.y, e.clientY), width: Math.abs(e.clientX - pick.start.x), height: Math.abs(e.clientY - pick.start.y) };
+    drawSel(pick.rect);
+  }
+});
+$("v-pick").addEventListener("pointerup", (e) => {
+  if (!pick || e.target.closest(".hint")) return;
+  if (pick.mode === "window") pick.rect = windowAt(e);
+  const r = pick.rect; pick.start = null;
+  if (!r || r.width < 40 || r.height < 40) { pick.rect = null; drawSel(null); return; }
+  // Clip to the screen and convert to global screen points for the recorder.
+  const x = Math.max(0, r.x), y = Math.max(0, r.y);
+  const right = Math.min(pick.origin.width, r.x + r.width), bottom = Math.min(pick.origin.height, r.y + r.height);
+  endPick({ x: Math.round(x + pick.origin.x), y: Math.round(y + pick.origin.y), width: Math.round(right - x), height: Math.round(bottom - y) });
+});
+$("cancelPick").addEventListener("click", () => endPick(null));
+addEventListener("keydown", (e) => { if (e.key === "Escape" && pick) endPick(null); });
+
+// ---------- recording ----------
+function stamp() {
+  const d = new Date(), p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} at ${p(d.getHours())}.${p(d.getMinutes())}.${p(d.getSeconds())}`;
+}
+async function startRecording(rect) {
+  const name = `Screen-o ${stamp()}.mov`;
+  const tmp = (await desktop.os.tmpdir()).replace(/\/+$/, "") + "/" + name;
+  const args = ["-v", "-x"];
+  if (prefs.mic) args.push("-g");
+  if (rect) args.push(`-R${rect.x},${rect.y},${rect.width},${rect.height}`);
+  args.push(tmp);
+
+  if (canHide) { await desktop.window.hide().catch(() => {}); await sleep(250); }   // keep the bar out of the video
+
+  const r = { name, tmp, started: Date.now(), stderr: "", done: false, stopping: false, timer: 0 };
+  r.exited = new Promise((resolve) => { r.resolve = resolve; });
+  const finish = () => { if (!r.done) { r.done = true; r.resolve(); } };
+  r.proc = desktop.childProcess.spawn("/usr/sbin/screencapture", args);
+  r.proc.stderr.on("data", (c) => { r.stderr += c; });
+  r.proc.stdout.on("data", (c) => { r.stderr += c; });
+  r.proc.on("error", (e) => { r.stderr += String(e && e.message); finish(); });
+  r.proc.on("exit", () => { finish(); if (rec === r && !r.stopping) stopRecording(); });   // ended on its own
+
+  await Promise.race([r.exited, sleep(900)]);
+  if (r.done) {                                    // it refused to start
+    await desktop.window.show().catch(() => {});
+    show("bar"); renderBar();
+    const denied = /could not create|not permitted|declined/i.test(r.stderr);
+    note(denied
+      ? "macOS blocked screen recording. Turn it on for this app in System Settings → Privacy & Security → Screen & System Audio Recording, then try again."
+      : "The recorder didn't start. " + r.stderr.trim().slice(0, 160));
+    if (denied) sh("open 'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'").catch(() => {});
+    return;
+  }
+  rec = r; r.started = Date.now();
+  renderBar();
+  r.timer = setInterval(() => { $("time").textContent = fmt((Date.now() - r.started) / 1000); setTray(); }, 1000);
+  $("time").textContent = "0:00";
+  setTray();
+}
+
+async function stopRecording() {
+  const r = rec;
+  if (!r || r.stopping) return;
+  r.stopping = true;
+  clearInterval(r.timer);
+  if (!r.done) {
+    await r.proc.kill("SIGINT").catch(() => {});       // same as Ctrl-C: screencapture finishes the file
+    await Promise.race([r.exited, sleep(8000)]);
+  }
+  rec = null;
+  setTray(); renderBar();
+  await finalize(r);
+}
+
+function renderResult(state, sub) {
+  const titles = { saving: "Saving to Drive…", waiting: "Getting the link…", ready: "Link copied to clipboard", nolink: "Saved, but no Drive link", error: "Couldn't save the recording" };
+  $("resTitle").textContent = titles[state];
+  $("resSub").textContent = sub || "";
+  const mark = $("mark"); mark.textContent = "";
+  if (state === "saving" || state === "waiting") { const s = document.createElement("div"); s.className = "spin"; mark.append(s); }
+  else { mark.textContent = state === "ready" ? "✓" : "!"; mark.style.color = state === "ready" ? "var(--ok)" : "var(--warn)"; mark.style.fontWeight = "700"; mark.style.fontSize = "17px"; }
+  const hasFile = !!(last && last.file), hasLink = !!(last && last.link);
+  $("link").hidden = !hasLink; $("link").textContent = hasLink ? last.link : "";
+  $("openLink").disabled = $("copy").disabled = !hasLink;
+  $("preview").disabled = $("reveal").disabled = $("trash").disabled = !hasFile;
+}
+
+async function finalize(r) {
+  last = null;
+  show("result"); renderResult("saving", r.name);
+  await desktop.window.show().catch(() => {});
+  await placeCard();
+
+  let found = false;
+  for (let i = 0; i < 30 && !found; i++) { found = await desktop.fs.exists(r.tmp).catch(() => false); if (!found) await sleep(200); }
+  if (!found) return renderResult("error", "The recorder didn't produce a file. " + r.stderr.trim().slice(0, 140));
+
+  const dest = prefs.folder + "/" + r.name;
+  const mv = await sh(`mv ${q(r.tmp)} ${q(dest)}`).catch((e) => ({ code: 1, stderr: e.message }));
+  if (mv.code !== 0) { last = { file: r.tmp, link: "" }; return renderResult("error", "Couldn't move it into your folder, so it's still in a temporary folder. " + String(mv.stderr).trim().slice(0, 120)); }
+
+  last = { file: dest, link: "" };
+  renderResult("waiting", r.name);
+  const mine = last;
+  let id = "";
+  for (let i = 0; i < 170 && !id && last === mine; i++) { id = await driveId(dest); if (!id) await sleep(700); }
+  if (last !== mine) return;
+  if (!id) return renderResult("nolink", "Is the folder inside Google Drive, and is Google Drive running?");
+
+  mine.link = `https://drive.google.com/file/d/${id}/view`;
+  await copyLink();
+  renderResult("ready", "It plays for viewers once Drive finishes uploading.");
+  sh("afplay /System/Library/Sounds/Glass.aiff").catch(() => {});
+  desktop.notification.show({ body: "Recording saved. The Drive link is on your clipboard." }).catch(() => {});
+}
+const copyLink = () => sh("pbcopy", { input: last.link }).catch(() => navigator.clipboard.writeText(last.link).catch(() => {}));
+
+// ---------- wiring ----------
+$("rec").addEventListener("click", onRecord);
+$("stop").addEventListener("click", stopRecording);
+$("hide").addEventListener("click", () => desktop.window.hide().catch(() => {}));
+$("folder").addEventListener("click", () => chooseFolder().catch((e) => note(e.message)));
+$("mic").addEventListener("click", () => { prefs.mic = !prefs.mic; savePrefs(); renderBar(); });
+for (const b of document.querySelectorAll("#idleBar [data-mode]")) b.addEventListener("click", () => { prefs.mode = b.dataset.mode; savePrefs(); renderBar(); });
+$("openLink").addEventListener("click", () => sh(`open ${q(last.link)}`).catch(() => {}));
+$("copy").addEventListener("click", async () => { await copyLink(); renderResult("ready", "Copied again."); });
+$("preview").addEventListener("click", () => desktop.shell.openPath(last.file).catch(() => {}));
+$("reveal").addEventListener("click", () => desktop.shell.showItemInFolder(last.file).catch(() => {}));
+$("trash").addEventListener("click", async () => {
+  try { await desktop.shell.trashItem(last.file); last = null; await backToBar(); }
+  catch (e) { $("resSub").textContent = "Couldn't move it to the Trash: " + e.message; }
+});
+$("again").addEventListener("click", () => backToBar());
+async function backToBar() { show("bar"); renderBar(); note(""); await placeBar(); }
+
+// ---------- start-up ----------
+async function enterApp() {
+  const current = await desktop.window.getOptions().catch(() => null);
+  const a = (current && current.applied) || {};
+  if (!(a.frame === false && a.transparent === true && a.alwaysOnTop === true)) {
+    const res = await desktop.window.setOptions({ frame: false, transparent: true, alwaysOnTop: true, hasShadow: false, dragHeight: 0 });
+    if (res.reloading) return;
+    if (res.applied === "next_open") {
+      show("setup"); $("grant").hidden = true;
+      $("setupNote").hidden = false; $("setupNote").textContent = "Almost there. Quit Screen-o and open it again to finish setting up.";
+      return;
+    }
+  }
+  document.body.classList.add("overlay");
+  desktop.window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }).catch(() => {});
+  const tray = await setTray();
+  const key = await desktop.globalShortcut.register(SHORTCUT, () => (rec ? stopRecording() : desktop.window.show().catch(() => {}))).catch(() => false);
+  canHide = tray || key;
+  show("bar"); renderBar();
+  await placeBar();
+  if (!canHide) note("Allow the menu bar item in Permissions to keep this bar out of your videos.");
+}
+
+async function checkAndEnter(ask) {
+  const read = () => desktop.permissions.state().catch(() => ({}));
+  let p = await read();
+  // "unavailable" can just mean the app hasn't finished signing in yet, so give it a few seconds.
+  for (let i = 0; i < 8 && p["full-access"] === "unavailable"; i++) { await sleep(750); p = await read(); }
+  if (ask) {
+    p = await desktop.permissions.request(["full-access", "overlay", "menu-bar", "shortcuts", "notifications"]).catch(() => p);
+    for (let i = 0; i < 4 && p["full-access"] === "unavailable"; i++) { await sleep(750); p = await read(); }
+  }
+  if (p["full-access"] === "granted" && p.overlay === "granted") {
+    try { await enterApp(); }
+    catch (e) { show("setup"); $("setupNote").hidden = false; $("setupNote").textContent = "Couldn't set up the floating bar: " + e.message; }
+    return;
+  }
+  show("setup");
+  if (ask) {
+    const missing = [p["full-access"] !== "granted" && "run the recorder and save files", p.overlay !== "granted" && "float above other windows"].filter(Boolean).join(" and ");
+    $("setupNote").hidden = false;
+    $("setupNote").textContent = p["full-access"] === "unavailable"
+      ? "Claude reported full access as unavailable for this app. Try Allow and continue again in a few seconds, or quit Screen-o and reopen it. If it stays this way, desktop apps with full access are switched off for your Claude account or organization."
+      : `Screen-o still needs permission to ${missing}.`;
+    $("setupNote").textContent += "  (" + ["full-access", "overlay", "menu-bar", "shortcuts", "notifications"].map((k) => k + ": " + (p[k] || "unknown")).join(" · ") + ")";
+    $("manage").hidden = false;
+  }
+}
+
+$("grant").addEventListener("click", () => checkAndEnter(true));
+$("manage").addEventListener("click", () => desktop.permissions.manage().then(() => checkAndEnter(false)).catch(() => {}));
+
+desktop = (window.claude && window.claude.use) ? await window.claude.use("desktop").catch(() => null) : null;
+if (desktop && desktop.fs) {
+  desktop.app.dock.setIcon(drawIcon()).catch(() => {});
+  await checkAndEnter(false);
+} else if (desktop && desktop.install) {
+  desktop.app?.dock?.setIcon?.(drawIcon()).catch(() => {});
+  const state = await desktop.install.state().catch(() => "unavailable");
+  if (state === "available") {
+    $("install").hidden = false;
+    $("landingNote").textContent = "Installing adds Screen-o to your Mac with its own icon. It asks for permissions the first time you open it.";
+    $("install").addEventListener("click", () => desktop.install.request().catch(() => {}));
+  } else if (state === "installed") {
+    $("landingNote").textContent = "Screen-o is already installed on this Mac. Open it from Spotlight or your Applications.";
+  }
+}
+</script>
