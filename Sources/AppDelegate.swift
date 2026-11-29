@@ -122,6 +122,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.addItem(.separator())
 
+        // Recordings deleted or moved in Finder or Drive drop off the list.
+        let existing = state.recents.filter { FileManager.default.fileExists(atPath: $0.path) }
+        if existing.count != state.recents.count { state.recents = existing }
+
         let recent = NSMenuItem(title: "Recent Recordings", action: nil, keyEquivalent: "")
         let recentMenu = NSMenu()
         if state.recents.isEmpty {
