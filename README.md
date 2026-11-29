@@ -2,6 +2,29 @@
 
 A small macOS screen recorder that floats above your desktop. It saves each video into a Google Drive folder you choose and copies the share link to your clipboard the moment you stop.
 
+![Screen-o: pick a window, record, stop, and the Drive link is on your clipboard](docs/demo.gif)
+
+> **Beta:** v1.0-beta is the first release. Expect rough edges, and please report problems in Issues.
+
+## Install
+
+1. Download `Screen-o-1.0-beta.zip` from the [Releases page](../../releases) and unzip it.
+2. Drag **Screen-o.app** into your **Applications** folder.
+3. Open it. macOS will refuse the first time with a message like *"Apple could not verify Screen-o is free of malware"*, because this beta isn't notarized by Apple. To allow it:
+   1. Click **Done** (not Move to Trash).
+   2. Open **System Settings → Privacy & Security**, scroll down to the message about Screen-o, and click **Open Anyway**.
+   3. Confirm with **Open Anyway** and your password or Touch ID.
+
+   Or, from Terminal: `xattr -dr com.apple.quarantine /Applications/Screen-o.app`
+4. Screen-o appears in the menu bar and as a floating recorder. Allow **screen recording**, **camera** and **microphone** access when asked. For screen recording, macOS sends you to System Settings: turn on Screen-o, then quit and reopen it.
+5. Pick a save folder. Choose one inside your Google Drive (synced by [Google Drive for desktop](https://www.google.com/drive/download/)) if you want share links copied automatically.
+
+Works on macOS 15 Sequoia or later, on Apple silicon and Intel Macs.
+
+### Uninstall
+
+Quit Screen-o from its menu bar item, then delete `/Applications/Screen-o.app`. To clear its settings too: `defaults delete com.screenie.recorder`.
+
 ## Features
 
 - **Three capture modes:** the entire screen, one app's window, or a selected area.
@@ -24,13 +47,9 @@ These work from any app.
 | ⌃⌥⌘R | Start recording, or stop and save |
 | ⌃⌥⌘P | Pause or resume |
 
-## Requirements
+## Build from source
 
-- macOS 15 or later
-- Apple's Command Line Tools, to build: `xcode-select --install`
-- Google Drive for desktop, if you want share links
-
-## Build and install
+Needs macOS 15 or later and Apple's Command Line Tools (`xcode-select --install`).
 
 ```bash
 ./build.sh
@@ -39,6 +58,14 @@ These work from any app.
 This compiles the sources, signs the app, installs it to `~/Applications/Screen-o.app` and opens it. Pass `--no-open` to skip opening it. The script quits a running copy first, so don't run it mid-recording.
 
 On first launch macOS asks for screen recording, camera and microphone access.
+
+### Packaging a release
+
+```bash
+./package.sh 1.0-beta
+```
+
+Builds a universal (Apple silicon + Intel) app and writes `dist/Screen-o-1.0-beta.zip` for attaching to a GitHub release. It's ad-hoc signed, not notarized; notarizing would need an Apple Developer ID.
 
 ### Signing and permissions
 
@@ -52,8 +79,11 @@ The certificate name and the bundle identifier (`com.screenie.recorder`) keep th
 | --- | --- |
 | `Sources/` | The Swift app: recorder, control bar, camera bubble, pickers, hotkeys |
 | `Info.plist` | App bundle metadata and permission prompts |
-| `build.sh` | Builds, signs and installs the app |
+| `build.sh` | Builds, signs and installs the app on this Mac |
+| `package.sh` | Builds the universal release zip |
 | `AppIcon.icns` | The app icon |
+| `Tools/make-demo.swift` | Draws the animated demo, `docs/demo.gif` (`swift Tools/make-demo.swift docs/demo.gif`) |
+| `Tools/make-gif.swift` | Turns a screen recording into a GIF |
 | `Tools/make-icon.swift` | Redraws the icon as `AppIcon.iconset` (convert with `iconutil`) |
 | `Screen-o.html` | A separate, simpler version of the recorder built as a Claude artifact (see below) |
 
