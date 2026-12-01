@@ -4,11 +4,11 @@ A small macOS screen recorder that floats above your desktop. It saves each vide
 
 ![Screen-o: pick a window, record, stop, and the Drive link is on your clipboard](docs/demo.gif)
 
-> **Beta:** v1.0-beta is the first release. Expect rough edges, and please report problems in Issues.
+> **Beta:** Screen-o 1.0 is in beta. Expect rough edges, and please report problems in Issues.
 
 ## Install
 
-1. Download `Screen-o-1.0-beta.zip` from the [Releases page](../../releases) and unzip it.
+1. Download the newest `Screen-o-….zip` from the [Releases page](../../releases) and unzip it.
 2. Drag **Screen-o.app** into your **Applications** folder.
 3. Open it. macOS will refuse the first time with a message like *"Apple could not verify Screen-o is free of malware"*, because this beta isn't notarized by Apple. To allow it:
    1. Click **Done** (not Move to Trash).

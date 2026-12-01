@@ -45,6 +45,9 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
     private var target: CaptureTarget?
     private var options = CaptureOptions()
     private var outputSize: (width: Int, height: Int)?   // fixed after the first segment so pieces match
+    /// SCStreamConfiguration.backgroundColor is an `assign` property: it doesn't keep the colour
+    /// alive, so a temporary one is freed before capture reads it and the app crashes. Hold it here.
+    private var backgroundColor: CGColor?
 
     /// Padding, in points, around a window recorded on a solid background.
     static let backgroundPadding: CGFloat = 56
@@ -147,7 +150,9 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
             }
             let padding = options.background == nil ? 0 : Self.backgroundPadding
             sourceRect = local(window.frame.insetBy(dx: -padding, dy: -padding), in: display)
-            config.backgroundColor = options.background ?? CGColor(gray: 0, alpha: 1)
+            let background = options.background ?? CGColor(gray: 0, alpha: 1)
+            backgroundColor = background
+            config.backgroundColor = background
         }
 
         if outputSize == nil {
