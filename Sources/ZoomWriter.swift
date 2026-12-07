@@ -4,7 +4,7 @@ import ScreenCaptureKit
 
 /// Writes the "follow the pointer" recording. ScreenCaptureKit can't move its capture rectangle
 /// while it writes a file, so this takes whole-display frames from the stream, crops each one to
-/// a zoomed-in view that glides after the pointer, and encodes the result itself.
+/// a zoomed-in view centred on the pointer, and encodes the result itself.
 /// Latest picture of a window that stays pinned in the zoomed view (the camera bubble).
 /// Frames arrive on the writer's queue.
 final class PinnedWindow: NSObject, SCStreamOutput, @unchecked Sendable {
@@ -55,11 +55,9 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
     // Everything below is touched only on `queue`.
     private var latest: CVPixelBuffer?
     private var fresh = false
-    private var aim: CGPoint?            // where the view is heading, as a 0–1 position on the display
-    private var center = CGPoint(x: 0.5, y: 0.5)
+    private var center = CGPoint(x: 0.5, y: 0.5)   // middle of the view, as a 0–1 position on the display
     private var lastOrigin: CGPoint?
     private var lastPinnedFrame: CGRect?
-    private var lastTick: CFTimeInterval = 0
     private var started = false
     private var timer: DispatchSourceTimer?
 
@@ -169,13 +167,10 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
 
     // MARK: Frames
 
-    /// Runs at the recording's frame rate, so the view keeps gliding even when nothing on screen changes.
+    /// Runs at the recording's frame rate, so the view keeps up with the pointer even when nothing else on screen changes.
     private func tick() {
         guard let latest, writer.status == .writing else { return }
-        let now = CACurrentMediaTime()
-        let elapsed = lastTick == 0 ? 0 : min(0.25, now - lastTick)
-        lastTick = now
-        moveView(elapsed: elapsed)
+        moveView()
 
         let width = CGFloat(CVPixelBufferGetWidth(latest)), height = CGFloat(CVPixelBufferGetHeight(latest))
         let crop = CGSize(width: width / zoom, height: height / zoom)
@@ -222,28 +217,13 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
         }
     }
 
-    /// Eases the view toward the pointer. The pointer can roam the middle of the view without
-    /// dragging it along, so small movements don't make the picture swim.
-    private func moveView(elapsed: CFTimeInterval) {
+    /// Keeps the pointer in the exact middle of the view. Only at the edges of the display does
+    /// the view stop (there is nothing beyond them to show) and the pointer move off centre.
+    private func moveView() {
         guard let location = CGEvent(source: nil)?.location, displayFrame.width > 0, displayFrame.height > 0 else { return }
-        let pointer = CGPoint(x: (location.x - displayFrame.minX) / displayFrame.width,
-                              y: (location.y - displayFrame.minY) / displayFrame.height)
         let half = 0.5 / zoom            // half the view, as a fraction of the display
-        let slack = half * 0.45          // how far the pointer may stray from the middle
-
         func clamp(_ value: CGFloat) -> CGFloat { min(max(value, half), 1 - half) }
-        guard var aim else {
-            let start = CGPoint(x: clamp(pointer.x), y: clamp(pointer.y))
-            self.aim = start
-            center = start
-            return
-        }
-        aim.x = clamp(min(max(aim.x, pointer.x - slack), pointer.x + slack))
-        aim.y = clamp(min(max(aim.y, pointer.y - slack), pointer.y + slack))
-        self.aim = aim
-
-        let pull = 1 - exp(-elapsed * 5)
-        center.x += (aim.x - center.x) * pull
-        center.y += (aim.y - center.y) * pull
+        center = CGPoint(x: clamp((location.x - displayFrame.minX) / displayFrame.width),
+                         y: clamp((location.y - displayFrame.minY) / displayFrame.height))
     }
 }
