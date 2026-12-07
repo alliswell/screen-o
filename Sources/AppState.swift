@@ -2,13 +2,14 @@ import AppKit
 import SwiftUI
 
 enum CaptureMode: String, CaseIterable {
-    case screen, window, area
+    case screen, window, area, zoom
 
     var symbol: String {
         switch self {
         case .screen: return "desktopcomputer"
         case .window: return "macwindow"
         case .area: return "rectangle.dashed"
+        case .zoom: return "plus.magnifyingglass"
         }
     }
 
@@ -17,6 +18,7 @@ enum CaptureMode: String, CaseIterable {
         case .screen: return "Record the entire screen"
         case .window: return "Record one app's window"
         case .area: return "Record a selected area"
+        case .zoom: return "Zoom in and follow the pointer"
         }
     }
 }

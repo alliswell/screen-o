@@ -333,6 +333,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .screen:
             let screen = bar.screen ?? NSScreen.main ?? NSScreen.screens[0]
             begin(.screen(screen.displayID))
+        case .zoom:
+            let screen = bar.screen ?? NSScreen.main ?? NSScreen.screens[0]
+            begin(.zoom(screen.displayID))
         case .area:
             state.phase = .picking
             bar.hide()

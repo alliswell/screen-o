@@ -120,6 +120,7 @@ struct ControlBarView: View {
         case .screen: return "Record the entire screen" + key
         case .window: return "Pick a window, then record that app" + key
         case .area: return "Drag out an area, then record it" + key
+        case .zoom: return "Record zoomed in, following the pointer" + key
         }
     }
 

@@ -6,6 +6,7 @@ enum CaptureTarget {
     case screen(CGDirectDisplayID)
     case area(CGRect)        // global Core Graphics coordinates (top-left origin)
     case window(CGWindowID)
+    case zoom(CGDirectDisplayID)   // the screen, zoomed in on a view that follows the pointer
 }
 
 struct CaptureOptions {
@@ -17,6 +18,7 @@ struct CaptureOptions {
     var clickHighlights = false
     var hideDesktopIcons = false
     var background: CGColor?             // window mode: solid colour behind the app
+    var zoom: CGFloat = 1.5              // zoom mode: how far in
     var excluded: Set<CGWindowID> = []   // our own controls
 }
 
@@ -40,6 +42,7 @@ enum RecorderError: LocalizedError {
 final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
     private var stream: SCStream?
     private var output: SCRecordingOutput?
+    private var zoomWriter: ZoomWriter?
     private var finished = false
     private var segments: [URL] = []
     private var target: CaptureTarget?
@@ -123,6 +126,7 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         let display: SCDisplay
         let filter: SCContentFilter
         var sourceRect: CGRect?
+        var zoom: CGFloat?
 
         switch target {
         case .screen(let id):
@@ -153,13 +157,17 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
             let background = options.background ?? CGColor(gray: 0, alpha: 1)
             backgroundColor = background
             config.backgroundColor = background
+        case .zoom(let id):
+            display = content.displays.first { $0.displayID == id } ?? fallback
+            filter = SCContentFilter(display: display, excludingWindows: hidden)
+            zoom = max(1, options.zoom)
         }
 
         if outputSize == nil {
             let scale = CGFloat(filter.pointPixelScale)
             let points = sourceRect?.size ?? display.frame.size
-            var width = points.width * scale
-            var height = points.height * scale
+            var width = points.width * scale / (zoom ?? 1)
+            var height = points.height * scale / (zoom ?? 1)
             if let maxHeight = options.maxHeight, height > CGFloat(maxHeight) {
                 width *= CGFloat(maxHeight) / height
                 height = CGFloat(maxHeight)
@@ -167,8 +175,10 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
             outputSize = (Self.even(width), Self.even(height))
         }
 
-        config.width = outputSize?.width ?? 1920
-        config.height = outputSize?.height ?? 1080
+        let size = outputSize ?? (1920, 1080)
+        // Zoom mode captures the whole display with enough pixels that the cropped view stays sharp.
+        config.width = zoom.map { Int((CGFloat(size.width) * $0).rounded()) } ?? size.width
+        config.height = zoom.map { Int((CGFloat(size.height) * $0).rounded()) } ?? size.height
         config.scalesToFit = true
         if let sourceRect { config.sourceRect = sourceRect }
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, options.framesPerSecond)))
@@ -184,19 +194,40 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(UUID().uuidString + ".mp4")
 
-        let recording = SCRecordingOutputConfiguration()
-        recording.outputURL = url
-        recording.outputFileType = .mp4
-        recording.videoCodecType = .h264
-
-        let output = SCRecordingOutput(configuration: recording, delegate: self)
+        if zoom != nil {
+            config.sampleRate = 48_000
+            config.channelCount = 2
+        }
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
-        try stream.addRecordingOutput(output)
-        finished = false
-        try await stream.startCapture()
+        if let zoom {
+            let writer = try ZoomWriter(url: url, displayFrame: display.frame, output: size, zoom: zoom,
+                                        framesPerSecond: options.framesPerSecond,
+                                        systemAudio: options.systemAudio, microphone: options.microphone)
+            try stream.addStreamOutput(writer, type: .screen, sampleHandlerQueue: writer.queue)
+            if options.systemAudio { try stream.addStreamOutput(writer, type: .audio, sampleHandlerQueue: writer.queue) }
+            if options.microphone { try stream.addStreamOutput(writer, type: .microphone, sampleHandlerQueue: writer.queue) }
+            try await stream.startCapture()
+            do {
+                try writer.begin()
+            } catch {
+                try? await stream.stopCapture()
+                throw error
+            }
+            zoomWriter = writer
+        } else {
+            let recording = SCRecordingOutputConfiguration()
+            recording.outputURL = url
+            recording.outputFileType = .mp4
+            recording.videoCodecType = .h264
+
+            let output = SCRecordingOutput(configuration: recording, delegate: self)
+            try stream.addRecordingOutput(output)
+            finished = false
+            try await stream.startCapture()
+            self.output = output
+        }
 
         self.stream = stream
-        self.output = output
         segments.append(url)
     }
 
@@ -204,6 +235,12 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         guard let stream else { return }
         self.stream = nil
         try? await stream.stopCapture()   // throws if the stream already ended; the file is still valid
+
+        if let zoomWriter {
+            self.zoomWriter = nil
+            await zoomWriter.finish()
+            return
+        }
 
         // Wait for the writer to finalize the file; long recordings can take a while.
         for _ in 0..<300 where !finished {

@@ -27,7 +27,7 @@ Quit Screen-o from its menu bar item, then delete `/Applications/Screen-o.app`. 
 
 ## Features
 
-- **Three capture modes:** the entire screen, one app's window, or a selected area.
+- **Four capture modes:** the entire screen, one app's window, a selected area, or a zoomed-in view (150%) that smoothly follows the pointer.
 - **Camera bubble:** shows your camera on screen while you record, with a choice of shape and style, optional white border, mirroring, snap-to-corners, and a fill-the-screen toggle.
 - **Audio:** microphone, with the option to also record computer audio.
 - **Drive links with no sign-in:** when the save folder is synced by Google Drive for desktop, Screen-o reads the file's Drive ID and copies a `drive.google.com` link. Other folders still get the recording, just without a link.
