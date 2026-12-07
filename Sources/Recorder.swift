@@ -19,6 +19,7 @@ struct CaptureOptions {
     var hideDesktopIcons = false
     var background: CGColor?             // window mode: solid colour behind the app
     var zoom: CGFloat = 1.5              // zoom mode: how far in
+    var pinned: CGWindowID?              // zoom mode: a window kept in place in the view (the camera)
     var excluded: Set<CGWindowID> = []   // our own controls
 }
 
@@ -43,6 +44,7 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
     private var stream: SCStream?
     private var output: SCRecordingOutput?
     private var zoomWriter: ZoomWriter?
+    private var pinnedStream: SCStream?
     private var finished = false
     private var segments: [URL] = []
     private var target: CaptureTarget?
@@ -120,6 +122,13 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
             hidden += content.windows.filter {
                 $0.owningApplication?.bundleIdentifier == "com.apple.finder" && $0.windowLayer < 0
             }
+        }
+
+        // In zoom mode the camera is left out of the screen picture and drawn back on top of the moving view.
+        var pinnedWindow: SCWindow?
+        if case .zoom = target, let id = options.pinned {
+            pinnedWindow = content.windows.first { $0.windowID == id }
+            if let pinnedWindow { hidden.append(pinnedWindow) }
         }
 
         let config = SCStreamConfiguration()
@@ -206,11 +215,34 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
             try stream.addStreamOutput(writer, type: .screen, sampleHandlerQueue: writer.queue)
             if options.systemAudio { try stream.addStreamOutput(writer, type: .audio, sampleHandlerQueue: writer.queue) }
             if options.microphone { try stream.addStreamOutput(writer, type: .microphone, sampleHandlerQueue: writer.queue) }
+            if let pinnedWindow {
+                let feed = PinnedWindow(windowID: pinnedWindow.windowID)
+                let scale = CGFloat(filter.pointPixelScale)
+                let look = SCStreamConfiguration()
+                look.width = Self.even(pinnedWindow.frame.width * scale)
+                look.height = Self.even(pinnedWindow.frame.height * scale)
+                look.pixelFormat = kCVPixelFormatType_32BGRA   // keeps the see-through corners
+                look.showsCursor = false
+                look.ignoreShadowsSingleWindow = true
+                look.backgroundColor = .clear
+                look.minimumFrameInterval = config.minimumFrameInterval
+                let camera = SCStream(filter: SCContentFilter(desktopIndependentWindow: pinnedWindow), configuration: look, delegate: nil)
+                do {
+                    try camera.addStreamOutput(feed, type: .screen, sampleHandlerQueue: writer.queue)
+                    try await camera.startCapture()
+                    writer.pinned = feed
+                    pinnedStream = camera
+                } catch {
+                    NSLog("Screen-o: couldn't pin the camera: \(error.localizedDescription)")
+                }
+            }
             try await stream.startCapture()
             do {
                 try writer.begin()
             } catch {
                 try? await stream.stopCapture()
+                try? await pinnedStream?.stopCapture()
+                pinnedStream = nil
                 throw error
             }
             zoomWriter = writer
@@ -236,6 +268,10 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         self.stream = nil
         try? await stream.stopCapture()   // throws if the stream already ended; the file is still valid
 
+        if let pinnedStream {
+            self.pinnedStream = nil
+            try? await pinnedStream.stopCapture()
+        }
         if let zoomWriter {
             self.zoomWriter = nil
             await zoomWriter.finish()

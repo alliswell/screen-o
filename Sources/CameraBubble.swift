@@ -389,6 +389,12 @@ final class CameraBubbleController {
     var onUnavailable: (() -> Void)?
     var menuProvider: (() -> NSMenu)?
 
+    /// The bubble's window whether or not it's showing, once it has been shown.
+    var panelID: CGWindowID? {
+        guard let panel, panel.windowNumber > 0 else { return nil }
+        return CGWindowID(panel.windowNumber)
+    }
+
     var windowID: CGWindowID? {
         guard let panel, panel.isVisible else { return nil }
         return CGWindowID(panel.windowNumber)

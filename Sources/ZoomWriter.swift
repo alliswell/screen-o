@@ -5,6 +5,34 @@ import ScreenCaptureKit
 /// Writes the "follow the pointer" recording. ScreenCaptureKit can't move its capture rectangle
 /// while it writes a file, so this takes whole-display frames from the stream, crops each one to
 /// a zoomed-in view that glides after the pointer, and encodes the result itself.
+/// Latest picture of a window that stays pinned in the zoomed view (the camera bubble).
+/// Frames arrive on the writer's queue.
+final class PinnedWindow: NSObject, SCStreamOutput, @unchecked Sendable {
+    let windowID: CGWindowID
+    fileprivate var latest: CVPixelBuffer?
+    fileprivate var fresh = false
+
+    init(windowID: CGWindowID) { self.windowID = windowID }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, sampleBuffer.isValid, let buffer = sampleBuffer.imageBuffer else { return }
+        // The frames are tagged opaque even though the window's corners are see-through;
+        // without this Core Image fills them with black.
+        CVBufferSetAttachment(buffer, kCVImageBufferAlphaChannelIsOpaque, kCFBooleanFalse, .shouldNotPropagate)
+        latest = buffer
+        fresh = true
+    }
+
+    /// Where the window is on screen right now, or nil while it's hidden.
+    fileprivate var frame: CGRect? {
+        guard let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[CFString: Any]])?.first,
+              info[kCGWindowIsOnscreen] as? Bool == true,
+              let bounds = info[kCGWindowBounds] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: bounds) else { return nil }
+        return rect
+    }
+}
+
 final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
     let queue = DispatchQueue(label: "com.screenie.recorder.zoom")
 
@@ -21,12 +49,16 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
     private let zoom: CGFloat
     private let framesPerSecond: Int
 
+    /// Drawn over the zoomed view at the same spot and size it has on the real screen. Set before `begin()`.
+    var pinned: PinnedWindow?
+
     // Everything below is touched only on `queue`.
     private var latest: CVPixelBuffer?
     private var fresh = false
     private var aim: CGPoint?            // where the view is heading, as a 0–1 position on the display
     private var center = CGPoint(x: 0.5, y: 0.5)
     private var lastOrigin: CGPoint?
+    private var lastPinnedFrame: CGRect?
     private var lastTick: CFTimeInterval = 0
     private var started = false
     private var timer: DispatchSourceTimer?
@@ -97,6 +129,7 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
             timer?.cancel()
             timer = nil
             latest = nil
+            pinned?.latest = nil
             guard started, writer.status == .writing else { return false }
             writer.endSession(atSourceTime: CMClockGetTime(CMClockGetHostTimeClock()))
             video.markAsFinished()
@@ -149,17 +182,31 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
         // Whole pixels keep text sharp while the view moves.
         let origin = CGPoint(x: ((center.x - 0.5 / zoom) * width).rounded(),
                              y: ((center.y - 0.5 / zoom) * height).rounded())
-        guard fresh || origin != lastOrigin, video.isReadyForMoreMediaData,
-              let pool = adaptor.pixelBufferPool else { return }
+        let pinnedFrame = pinned?.latest == nil ? nil : pinned?.frame
+        guard fresh || origin != lastOrigin || pinned?.fresh == true || pinnedFrame != lastPinnedFrame,
+              video.isReadyForMoreMediaData, let pool = adaptor.pixelBufferPool else { return }
 
         var made: CVPixelBuffer?
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made)
         guard let frame = made else { return }
 
         // Core Image counts rows from the bottom.
-        let image = CIImage(cvPixelBuffer: latest)
+        var image = CIImage(cvPixelBuffer: latest)
             .transformed(by: CGAffineTransform(translationX: -origin.x, y: -(height - origin.y - crop.height)))
             .transformed(by: CGAffineTransform(scaleX: output.width / crop.width, y: output.height / crop.height))
+            .cropped(to: CGRect(origin: .zero, size: output))
+        if let pinnedFrame, let picture = pinned?.latest {
+            // Same place and proportions as on the display, so it looks as it does in a normal recording.
+            let scaleX = output.width / displayFrame.width, scaleY = output.height / displayFrame.height
+            let spot = CGRect(x: (pinnedFrame.minX - displayFrame.minX) * scaleX,
+                              y: (displayFrame.maxY - pinnedFrame.maxY) * scaleY,
+                              width: pinnedFrame.width * scaleX, height: pinnedFrame.height * scaleY)
+            let overlay = CIImage(cvPixelBuffer: picture)
+            image = overlay
+                .transformed(by: CGAffineTransform(scaleX: spot.width / overlay.extent.width, y: spot.height / overlay.extent.height))
+                .transformed(by: CGAffineTransform(translationX: spot.minX, y: spot.minY))
+                .composited(over: image)
+        }
         context.render(image, to: frame, bounds: CGRect(origin: .zero, size: output), colorSpace: colorSpace)
 
         let time = CMClockGetTime(CMClockGetHostTimeClock())
@@ -169,7 +216,9 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
         }
         if adaptor.append(frame, withPresentationTime: time) {
             fresh = false
+            pinned?.fresh = false
             lastOrigin = origin
+            lastPinnedFrame = pinnedFrame
         }
     }
 
