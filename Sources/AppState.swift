@@ -216,6 +216,28 @@ final class FloatingPanel: NSPanel {
     }
 
     override var canBecomeKey: Bool { true }
+
+    /// True when the whole panel is inside one screen's usable area.
+    var isFullyOnScreen: Bool {
+        NSScreen.screens.contains { $0.visibleFrame.contains(frame) }
+    }
+
+    /// Slide the panel back inside the nearest screen if any part of it is out of view,
+    /// e.g. after a display was unplugged or it was dragged past an edge.
+    func keepOnScreen() {
+        guard !isFullyOnScreen else { return }
+        let overlap: (NSScreen) -> CGFloat = { screen in
+            let shared = screen.frame.intersection(self.frame)
+            return shared.isNull ? 0 : shared.width * shared.height
+        }
+        let nearest = NSScreen.screens.max { overlap($0) < overlap($1) }
+        guard let screen = (nearest.map(overlap) ?? 0) > 0 ? nearest : (NSScreen.main ?? NSScreen.screens.first) else { return }
+        let area = screen.visibleFrame
+        var origin = frame.origin
+        origin.x = min(max(origin.x, area.minX), max(area.minX, area.maxX - frame.width))
+        origin.y = min(max(origin.y, area.minY), max(area.minY, area.maxY - frame.height))
+        setFrameOrigin(origin)
+    }
 }
 
 /// Hosting view whose buttons respond to the first click even when the panel isn't key.

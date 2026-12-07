@@ -381,6 +381,9 @@ final class CameraBubbleController {
     private var mirror = true
     private var snap = false
     private var deviceID = ""
+    /// Whether the bubble should be showing. `show()` waits for camera permission, so a
+    /// `hide()` that arrives in the meantime has to win.
+    private var wanted = false
 
     /// Called if the camera can't be used so the toggle can switch back off.
     var onUnavailable: (() -> Void)?
@@ -479,13 +482,16 @@ final class CameraBubbleController {
     }
 
     func show() {
+        wanted = true
         Task {
             guard await AVCaptureDevice.requestAccess(for: .video), configure() else {
                 onUnavailable?()
                 return
             }
+            guard wanted else { return }
             let panel = self.panel ?? makePanel()
             self.panel = panel
+            if !isExpanded, homeOrigin == nil { panel.keepOnScreen() }
             panel.orderFrontRegardless()
             placeGear()
             gear?.orderFrontRegardless()
@@ -496,6 +502,7 @@ final class CameraBubbleController {
     }
 
     func hide() {
+        wanted = false
         if isExpanded { toggleExpanded() }
         closeSettings()
         gear?.orderOut(nil)
@@ -677,6 +684,13 @@ final class CameraBubbleController {
         if let global = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
             MainActor.assumeIsolated { self?.closeSettings() }
         }) { monitors.append(global) }
+    }
+
+    /// Displays were added, removed or rearranged.
+    func screensChanged() {
+        guard let panel, panel.isVisible, !isExpanded else { return }
+        panel.keepOnScreen()
+        placeGear()
     }
 
     func closeSettings() {

@@ -341,5 +341,6 @@ final class ControlBarController {
             frame.origin.x = midX - size.width / 2
         }
         panel.setFrame(frame, display: true)
+        panel.keepOnScreen()
     }
 }

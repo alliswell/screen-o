@@ -205,8 +205,8 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         self.stream = nil
         try? await stream.stopCapture()   // throws if the stream already ended; the file is still valid
 
-        // Give the writer a moment to finalize the file.
-        for _ in 0..<50 where !finished {
+        // Wait for the writer to finalize the file; long recordings can take a while.
+        for _ in 0..<300 where !finished {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         output = nil

@@ -22,6 +22,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var banked: TimeInterval = 0
     private var runningSince: Date?
     private var pauseBusy = false
+    private var quitWhenSaved = false
 
     // MARK: Launch
 
@@ -72,6 +73,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 .store(in: &subscriptions)
         }
 
+        // Unplugging a display can leave the bar or camera somewhere that no longer exists.
+        NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                if self.bar.isVisible { self.bar.resize() }
+                self.bubble.screensChanged()
+            }.store(in: &subscriptions)
+
         // Work from any app: record/stop and pause/resume.
         HotKeys.register(id: 1, keyCode: kVK_ANSI_R) { [weak self] in self?.toggleRecording() }
         HotKeys.register(id: 2, keyCode: kVK_ANSI_P) { [weak self] in self?.togglePause() }
@@ -82,6 +92,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showBar()
         return false
+    }
+
+    /// Quitting mid-recording saves what was recorded first instead of throwing it away.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard state.phase == .recording || state.phase == .saving else { return .terminateNow }
+        quitWhenSaved = true
+        Task {
+            while pauseBusy { try? await Task.sleep(nanoseconds: 50_000_000) }   // let a pause or resume finish
+            if state.phase == .recording { stopRecording() }
+        }
+        return .terminateLater
     }
 
     private func refreshDevices() {
@@ -434,28 +455,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             do {
                 let temp = try await recorder.stop()
                 bubble.returnHome()
-                guard let folder = state.folder else { throw RecorderError.notRecording }
                 let name = Self.fileName()
-                let destination = folder.appendingPathComponent(name)
-                try await Task.detached(priority: .userInitiated) {
-                    try FileManager.default.moveItem(at: temp, to: destination)
+                let chosen = state.folder
+                // If the save folder has gone (renamed, Drive not running), keep the recording
+                // in Movies rather than losing it.
+                let (destination, fellBack) = try await Task.detached(priority: .userInitiated) { () -> (URL, Bool) in
+                    if let chosen {
+                        let wanted = chosen.appendingPathComponent(name)
+                        if (try? FileManager.default.moveItem(at: temp, to: wanted)) != nil { return (wanted, false) }
+                    }
+                    let movies = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
+                        ?? FileManager.default.homeDirectoryForCurrentUser
+                    try FileManager.default.createDirectory(at: movies, withIntermediateDirectories: true)
+                    let spare = movies.appendingPathComponent(name)
+                    try FileManager.default.moveItem(at: temp, to: spare)
+                    return (spare, true)
                 }.value
                 state.phase = .idle
+                // Listed straight away, so it's there even if Screen-o quits before Drive answers.
+                state.recents = Array(([Recent(name: name, path: destination.path, link: "")] + state.recents).prefix(10))
+                if quitWhenSaved {
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                    return
+                }
                 result.show(file: destination)
+                if fellBack {
+                    result.model.status = .noLink
+                    alert("Saved to your Movies folder instead",
+                          "Screen-o couldn't save into \(chosen?.lastPathComponent ?? "the save folder"), so the recording is in Movies. Choose a save folder again from the menu bar.")
+                    return
+                }
 
-                var link = ""
-                if let id = await DriveLink.waitForID(at: destination, timeout: 120) {
-                    link = DriveLink.link(forID: id)
+                let id = await DriveLink.waitForID(at: destination, timeout: 120)
+                let link = id.map(DriveLink.link(forID:)) ?? ""
+                if !link.isEmpty, let index = state.recents.firstIndex(where: { $0.path == destination.path }) {
+                    state.recents[index].link = link
+                }
+                // A newer recording may have taken over the card while Drive was working.
+                guard result.model.file == destination else { return }
+                if link.isEmpty {
+                    result.model.status = .noLink
+                } else {
                     copyToClipboard(link)
                     result.model.status = .ready(link)
                     NSSound(named: "Glass")?.play()
-                } else {
-                    result.model.status = .noLink
                 }
-                state.recents = Array(([Recent(name: name, path: destination.path, link: link)] + state.recents).prefix(10))
             } catch {
                 state.phase = .idle
                 bubble.returnHome()
+                if quitWhenSaved {
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                    return
+                }
                 alert("Couldn't save the recording", error.localizedDescription)
             }
         }
@@ -469,6 +520,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Task {
             await recorder.cancel()
             state.phase = .idle
+            if quitWhenSaved {
+                NSApp.reply(toApplicationShouldTerminate: true)
+                return
+            }
             if next == nil { bubble.returnHome() }
             next?()
         }
