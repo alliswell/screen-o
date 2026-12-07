@@ -19,6 +19,7 @@ struct CaptureOptions {
     var hideDesktopIcons = false
     var background: CGColor?             // window mode: solid colour behind the app
     var zoom: CGFloat = 1.5              // zoom mode: how far in
+    var zoomEdges = false                // zoom mode: go in closer near the display's edges
     var pinned: CGWindowID?              // zoom mode: a window kept in place in the view (the camera)
     var excluded: Set<CGWindowID> = []   // our own controls
 }
@@ -186,8 +187,16 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
 
         let size = outputSize ?? (1920, 1080)
         // Zoom mode captures the whole display with enough pixels that the cropped view stays sharp.
-        config.width = zoom.map { Int((CGFloat(size.width) * $0).rounded()) } ?? size.width
-        config.height = zoom.map { Int((CGFloat(size.height) * $0).rounded()) } ?? size.height
+        if let zoom {
+            // Going in closer at the edges needs more pixels than the usual view, up to all the display has.
+            let scale = CGFloat(filter.pointPixelScale)
+            let reach = options.zoomEdges ? max(zoom, ZoomWriter.closest) : zoom
+            config.width = Self.even(min(CGFloat(size.width) * reach, display.frame.width * scale))
+            config.height = Self.even(min(CGFloat(size.height) * reach, display.frame.height * scale))
+        } else {
+            config.width = size.width
+            config.height = size.height
+        }
         config.scalesToFit = true
         if let sourceRect { config.sourceRect = sourceRect }
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, options.framesPerSecond)))
@@ -209,7 +218,7 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         }
         let stream = SCStream(filter: filter, configuration: config, delegate: self)
         if let zoom {
-            let writer = try ZoomWriter(url: url, displayFrame: display.frame, output: size, zoom: zoom,
+            let writer = try ZoomWriter(url: url, displayFrame: display.frame, output: size, zoom: zoom, closerAtEdges: options.zoomEdges,
                                         framesPerSecond: options.framesPerSecond,
                                         systemAudio: options.systemAudio, microphone: options.microphone)
             try stream.addStreamOutput(writer, type: .screen, sampleHandlerQueue: writer.queue)

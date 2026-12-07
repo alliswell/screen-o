@@ -47,6 +47,9 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
     private let displayFrame: CGRect     // global Core Graphics points (top-left origin)
     private let output: CGSize           // pixels
     private let zoom: CGFloat
+    private let closerAtEdges: Bool
+    /// The most the view zooms in when it goes closer at the edges.
+    static let closest: CGFloat = 8
     private let framesPerSecond: Int
 
     /// Drawn over the zoomed view at the same spot and size it has on the real screen. Set before `begin()`.
@@ -56,16 +59,18 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
     private var latest: CVPixelBuffer?
     private var fresh = false
     private var center = CGPoint(x: 0.5, y: 0.5)   // middle of the view, as a 0–1 position on the display
-    private var lastOrigin: CGPoint?
+    private var zoomNow: CGFloat = 1
+    private var lastCrop: CGRect?
     private var lastPinnedFrame: CGRect?
     private var started = false
     private var timer: DispatchSourceTimer?
 
-    init(url: URL, displayFrame: CGRect, output: (width: Int, height: Int), zoom: CGFloat,
+    init(url: URL, displayFrame: CGRect, output: (width: Int, height: Int), zoom: CGFloat, closerAtEdges: Bool,
          framesPerSecond: Int, systemAudio: Bool, microphone: Bool) throws {
         self.displayFrame = displayFrame
         self.output = CGSize(width: output.width, height: output.height)
         self.zoom = max(1, zoom)
+        self.closerAtEdges = closerAtEdges
         self.framesPerSecond = max(1, framesPerSecond)
 
         writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
@@ -173,12 +178,13 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
         moveView()
 
         let width = CGFloat(CVPixelBufferGetWidth(latest)), height = CGFloat(CVPixelBufferGetHeight(latest))
-        let crop = CGSize(width: width / zoom, height: height / zoom)
         // Whole pixels keep text sharp while the view moves.
-        let origin = CGPoint(x: ((center.x - 0.5 / zoom) * width).rounded(),
-                             y: ((center.y - 0.5 / zoom) * height).rounded())
+        let crop = CGRect(x: ((center.x - 0.5 / zoomNow) * width).rounded(),
+                          y: ((center.y - 0.5 / zoomNow) * height).rounded(),
+                          width: width / zoomNow, height: height / zoomNow)
+        let origin = crop.origin
         let pinnedFrame = pinned?.latest == nil ? nil : pinned?.frame
-        guard fresh || origin != lastOrigin || pinned?.fresh == true || pinnedFrame != lastPinnedFrame,
+        guard fresh || crop != lastCrop || pinned?.fresh == true || pinnedFrame != lastPinnedFrame,
               video.isReadyForMoreMediaData, let pool = adaptor.pixelBufferPool else { return }
 
         var made: CVPixelBuffer?
@@ -212,18 +218,26 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
         if adaptor.append(frame, withPresentationTime: time) {
             fresh = false
             pinned?.fresh = false
-            lastOrigin = origin
+            lastCrop = crop
             lastPinnedFrame = pinnedFrame
         }
     }
 
-    /// Keeps the pointer in the exact middle of the view. Only at the edges of the display does
-    /// the view stop (there is nothing beyond them to show) and the pointer move off centre.
+    /// Keeps the pointer in the exact middle of the view. Near an edge of the display a view that
+    /// size would run off it, so the view either zooms in until it fits (if that's turned on) or
+    /// stops at the edge and lets the pointer move off centre.
     private func moveView() {
         guard let location = CGEvent(source: nil)?.location, displayFrame.width > 0, displayFrame.height > 0 else { return }
-        let half = 0.5 / zoom            // half the view, as a fraction of the display
+        let pointer = CGPoint(x: min(max((location.x - displayFrame.minX) / displayFrame.width, 0), 1),
+                              y: min(max((location.y - displayFrame.minY) / displayFrame.height, 0), 1))
+        zoomNow = zoom
+        if closerAtEdges {
+            // The view is the display's shape, so the nearest edge decides how big it can be.
+            let room = min(pointer.x, 1 - pointer.x, pointer.y, 1 - pointer.y)
+            zoomNow = min(max(zoom, Self.closest), max(zoom, 0.5 / max(room, 0.001)))
+        }
+        let half = 0.5 / zoomNow         // half the view, as a fraction of the display
         func clamp(_ value: CGFloat) -> CGFloat { min(max(value, half), 1 - half) }
-        center = CGPoint(x: clamp((location.x - displayFrame.minX) / displayFrame.width),
-                         y: clamp((location.y - displayFrame.minY) / displayFrame.height))
+        center = CGPoint(x: clamp(pointer.x), y: clamp(pointer.y))
     }
 }

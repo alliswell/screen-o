@@ -109,6 +109,11 @@ final class AppState: ObservableObject {
     @Published var framesPerSecond: Int { didSet { defaults.set(framesPerSecond, forKey: "fps") } }
     @Published var clickHighlights: Bool { didSet { defaults.set(clickHighlights, forKey: "clickHighlights") } }
     @Published var hideDesktopIcons: Bool { didSet { defaults.set(hideDesktopIcons, forKey: "hideDesktopIcons") } }
+    /// Zoom mode: how far in (1.5 = 150%).
+    @Published var zoomLevel: Double { didSet { defaults.set(zoomLevel, forKey: "zoomLevel") } }
+    /// Zoom mode: zoom in further near the screen's edges so the pointer stays centred.
+    @Published var zoomEdges: Bool { didSet { defaults.set(zoomEdges, forKey: "zoomEdges") } }
+    static let zoomLevels: [Double] = [1.25, 1.5, 2, 2.5, 3, 4]
     /// "off", or a hex colour drawn behind the app in window mode.
     @Published var windowBackground: String { didSet { defaults.set(windowBackground, forKey: "windowBackground") } }
 
@@ -126,7 +131,7 @@ final class AppState: ObservableObject {
             "cameraOn": true, "micOn": true, "systemAudio": false,
             "bubbleBorder": true, "bubbleMirror": true, "bubbleSnap": false,
             "countdown": 3, "fps": 30, "clickHighlights": true, "hideDesktopIcons": true,
-            "windowBackground": BackgroundPreset.off,
+            "windowBackground": BackgroundPreset.off, "zoomLevel": 1.5, "zoomEdges": false,
         ])
         mode = CaptureMode(rawValue: defaults.string(forKey: "mode") ?? "") ?? .screen
         cameraOn = defaults.bool(forKey: "cameraOn")
@@ -150,6 +155,9 @@ final class AppState: ObservableObject {
         framesPerSecond = defaults.integer(forKey: "fps") == 60 ? 60 : 30
         clickHighlights = defaults.bool(forKey: "clickHighlights")
         hideDesktopIcons = defaults.bool(forKey: "hideDesktopIcons")
+        let savedZoom = defaults.double(forKey: "zoomLevel")
+        zoomLevel = Self.zoomLevels.contains(savedZoom) ? savedZoom : 1.5
+        zoomEdges = defaults.bool(forKey: "zoomEdges")
         windowBackground = defaults.string(forKey: "windowBackground") ?? BackgroundPreset.off
         if let data = defaults.data(forKey: "recents"),
            let saved = try? JSONDecoder().decode([Recent].self, from: data) {

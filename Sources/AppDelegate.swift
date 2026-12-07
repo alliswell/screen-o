@@ -390,7 +390,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             options.clickHighlights = state.clickHighlights
             options.hideDesktopIcons = state.hideDesktopIcons
             options.excluded = Set([bar.windowID, result.windowID] + bubble.auxiliaryWindowIDs)
-            if case .zoom = target { options.pinned = bubble.panelID }
+            if case .zoom = target {
+                options.pinned = bubble.panelID
+                options.zoom = state.zoomLevel
+                options.zoomEdges = state.zoomEdges
+            }
             if case .window = target { options.background = NSColor(hex: state.windowBackground)?.cgColor }
 
             do {

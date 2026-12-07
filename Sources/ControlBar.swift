@@ -218,6 +218,13 @@ struct ControlBarView: View {
                 .labelsHidden()
                 Button("Choose a Custom Color…") { app.pickCustomBackground() }
             }
+            Menu("Zoom and Follow") {
+                Picker("Zoom", selection: $state.zoomLevel) {
+                    ForEach(AppState.zoomLevels, id: \.self) { Text("\(Int($0 * 100))%").tag($0) }
+                }
+                .pickerStyle(.inline)
+                Toggle("Zoom In Closer Near Screen Edges", isOn: $state.zoomEdges)
+            }
             Divider()
             Toggle("Highlight Mouse Clicks", isOn: $state.clickHighlights)
             Toggle("Hide Desktop Icons in Recordings", isOn: $state.hideDesktopIcons)
@@ -238,7 +245,7 @@ struct ControlBarView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .hint("Countdown, video quality, background and more", $hint)
+        .hint("Countdown, video quality, zoom, background and more", $hint)
 
         Button(action: { app.record() }) {
             HStack(spacing: 6) {
