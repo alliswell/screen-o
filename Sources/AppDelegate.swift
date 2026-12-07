@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let recorder = Recorder()
     private let bubble = CameraBubbleController()
     private let countdown = Countdown()
+    private let clicks = ClickHighlighter()
     private var bar: ControlBarController!
     private var result: ResultPanelController!
     private var statusItem: NSStatusItem!
@@ -31,6 +32,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         result = ResultPanelController()
         setUpStatusItem()
         state.launchAtLogin = SMAppService.mainApp.status == .enabled
+        // Click rings are drawn on screen for as long as a recording is running.
+        state.$phase.combineLatest(state.$clickHighlights).sink { [weak self] phase, wanted in
+            if phase == .recording && wanted { self?.clicks.start() } else { self?.clicks.stop() }
+        }.store(in: &subscriptions)
 
         recorder.onUnexpectedStop = { [weak self] in self?.stopRecording() }
         bubble.onUnavailable = { [weak self] in self?.state.cameraOn = false }
@@ -387,7 +392,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             options.systemAudio = state.systemAudio
             options.maxHeight = state.resolution.maxHeight
             options.framesPerSecond = state.framesPerSecond
-            options.clickHighlights = state.clickHighlights
             options.hideDesktopIcons = state.hideDesktopIcons
             options.excluded = Set([bar.windowID, result.windowID] + bubble.auxiliaryWindowIDs)
             if case .zoom = target {

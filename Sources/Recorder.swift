@@ -15,7 +15,6 @@ struct CaptureOptions {
     var systemAudio = false
     var maxHeight: Int?                  // nil = full resolution
     var framesPerSecond = 30
-    var clickHighlights = false
     var hideDesktopIcons = false
     var background: CGColor?             // window mode: solid colour behind the app
     var zoom: CGFloat = 1.5              // zoom mode: how far in
@@ -201,7 +200,6 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         if let sourceRect { config.sourceRect = sourceRect }
         config.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, options.framesPerSecond)))
         config.showsCursor = true
-        config.showMouseClicks = options.clickHighlights
         config.queueDepth = 6
         config.capturesAudio = options.systemAudio
         config.excludesCurrentProcessAudio = true
