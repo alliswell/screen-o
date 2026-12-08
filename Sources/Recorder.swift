@@ -44,7 +44,7 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
     private var stream: SCStream?
     private var output: SCRecordingOutput?
     private var zoomWriter: ZoomWriter?
-    private var pinnedStream: SCStream?
+    private var sideStreams: [SCStream] = []   // zoom mode: the other displays and the camera
     private var finished = false
     private var segments: [URL] = []
     private var target: CaptureTarget?
@@ -219,7 +219,31 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
             let writer = try ZoomWriter(url: url, displayFrame: display.frame, output: size, zoom: zoom, closerAtEdges: options.zoomEdges,
                                         framesPerSecond: options.framesPerSecond,
                                         systemAudio: options.systemAudio, microphone: options.microphone)
-            try stream.addStreamOutput(writer, type: .screen, sampleHandlerQueue: writer.queue)
+            let feed = DisplayFeed(frame: display.frame)
+            writer.displays = [feed]
+            try stream.addStreamOutput(feed, type: .screen, sampleHandlerQueue: writer.queue)
+            // The other displays, so the view can follow the pointer onto them.
+            let perPoint = CGFloat(config.width) / display.frame.width
+            for other in content.displays where other.displayID != display.displayID {
+                let otherFilter = SCContentFilter(display: other, excludingWindows: hidden)
+                let density = min(perPoint, CGFloat(otherFilter.pointPixelScale))
+                let look = SCStreamConfiguration()
+                look.width = Self.even(other.frame.width * density)
+                look.height = Self.even(other.frame.height * density)
+                look.minimumFrameInterval = config.minimumFrameInterval
+                look.showsCursor = true
+                look.queueDepth = 6
+                let otherFeed = DisplayFeed(frame: other.frame)
+                let side = SCStream(filter: otherFilter, configuration: look, delegate: nil)
+                do {
+                    try side.addStreamOutput(otherFeed, type: .screen, sampleHandlerQueue: writer.queue)
+                    try await side.startCapture()
+                    writer.displays.append(otherFeed)
+                    sideStreams.append(side)
+                } catch {
+                    NSLog("Screen-o: couldn't capture another display: \(error.localizedDescription)")
+                }
+            }
             if options.systemAudio { try stream.addStreamOutput(writer, type: .audio, sampleHandlerQueue: writer.queue) }
             if options.microphone { try stream.addStreamOutput(writer, type: .microphone, sampleHandlerQueue: writer.queue) }
             if let pinnedWindow {
@@ -238,18 +262,17 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
                     try camera.addStreamOutput(feed, type: .screen, sampleHandlerQueue: writer.queue)
                     try await camera.startCapture()
                     writer.pinned = feed
-                    pinnedStream = camera
+                    sideStreams.append(camera)
                 } catch {
                     NSLog("Screen-o: couldn't pin the camera: \(error.localizedDescription)")
                 }
             }
-            try await stream.startCapture()
             do {
+                try await stream.startCapture()
                 try writer.begin()
             } catch {
                 try? await stream.stopCapture()
-                try? await pinnedStream?.stopCapture()
-                pinnedStream = nil
+                await stopSideStreams()
                 throw error
             }
             zoomWriter = writer
@@ -275,10 +298,7 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         self.stream = nil
         try? await stream.stopCapture()   // throws if the stream already ended; the file is still valid
 
-        if let pinnedStream {
-            self.pinnedStream = nil
-            try? await pinnedStream.stopCapture()
-        }
+        await stopSideStreams()
         if let zoomWriter {
             self.zoomWriter = nil
             await zoomWriter.finish()
@@ -290,6 +310,12 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         output = nil
+    }
+
+    private func stopSideStreams() async {
+        let streams = sideStreams
+        sideStreams = []
+        for stream in streams { try? await stream.stopCapture() }
     }
 
     /// Joins the pieces without re-encoding.

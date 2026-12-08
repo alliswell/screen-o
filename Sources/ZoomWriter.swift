@@ -4,7 +4,25 @@ import ScreenCaptureKit
 
 /// Writes the "follow the pointer" recording. ScreenCaptureKit can't move its capture rectangle
 /// while it writes a file, so this takes whole-display frames from the stream, crops each one to
-/// a zoomed-in view centred on the pointer, and encodes the result itself.
+/// a zoomed-in view centred on the pointer, and encodes the result itself. Every display is
+/// captured, so the view can follow the pointer from one to the next.
+
+/// Latest picture of one display. Frames arrive on the writer's queue.
+final class DisplayFeed: NSObject, SCStreamOutput, @unchecked Sendable {
+    let frame: CGRect                    // global Core Graphics points (top-left origin)
+    fileprivate var latest: CVPixelBuffer?
+    fileprivate var fresh = false
+
+    init(frame: CGRect) { self.frame = frame }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        // Idle frames carry no image; the last complete one stays on screen.
+        guard type == .screen, sampleBuffer.isValid, let buffer = sampleBuffer.imageBuffer else { return }
+        latest = buffer
+        fresh = true
+    }
+}
+
 /// Latest picture of a window that stays pinned in the zoomed view (the camera bubble).
 /// Frames arrive on the writer's queue.
 final class PinnedWindow: NSObject, SCStreamOutput, @unchecked Sendable {
@@ -44,7 +62,8 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
-    private let displayFrame: CGRect     // global Core Graphics points (top-left origin)
+    private let displayFrame: CGRect     // the display the recording started on, in global points
+    private let view: CGSize             // the zoomed view's usual size, in points
     private let output: CGSize           // pixels
     private let zoom: CGFloat
     private let closerAtEdges: Bool
@@ -54,13 +73,14 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
 
     /// Drawn over the zoomed view at the same spot and size it has on the real screen. Set before `begin()`.
     var pinned: PinnedWindow?
+    /// Every display being captured. Set before `begin()`.
+    var displays: [DisplayFeed] = []
 
     // Everything below is touched only on `queue`.
-    private var latest: CVPixelBuffer?
-    private var fresh = false
-    private var center = CGPoint(x: 0.5, y: 0.5)   // middle of the view, as a 0–1 position on the display
-    private var zoomNow: CGFloat = 1
+    private var current: DisplayFeed?    // the display the pointer is on
+    private var viewRect = CGRect.zero   // what's shown, in global points
     private var lastCrop: CGRect?
+    private var lastSource: DisplayFeed?
     private var lastPinnedFrame: CGRect?
     private var started = false
     private var timer: DispatchSourceTimer?
@@ -70,6 +90,7 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
         self.displayFrame = displayFrame
         self.output = CGSize(width: output.width, height: output.height)
         self.zoom = max(1, zoom)
+        view = CGSize(width: displayFrame.width / max(1, zoom), height: displayFrame.height / max(1, zoom))
         self.closerAtEdges = closerAtEdges
         self.framesPerSecond = max(1, framesPerSecond)
 
@@ -131,7 +152,7 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
         let wrote: Bool = queue.sync {
             timer?.cancel()
             timer = nil
-            latest = nil
+            displays.forEach { $0.latest = nil }
             pinned?.latest = nil
             guard started, writer.status == .writing else { return false }
             writer.endSession(atSourceTime: CMClockGetTime(CMClockGetHostTimeClock()))
@@ -153,12 +174,7 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard sampleBuffer.isValid else { return }
         switch type {
-        case .screen:
-            // Idle frames carry no image; the last complete one stays on screen.
-            if let buffer = sampleBuffer.imageBuffer {
-                latest = buffer
-                fresh = true
-            }
+        case .screen: break   // pictures go to the display feeds
         case .audio: append(sampleBuffer, to: systemAudio)
         case .microphone: append(sampleBuffer, to: microphone)
         @unknown default: break
@@ -174,17 +190,19 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
 
     /// Runs at the recording's frame rate, so the view keeps up with the pointer even when nothing else on screen changes.
     private func tick() {
-        guard let latest, writer.status == .writing else { return }
+        guard writer.status == .writing else { return }
         moveView()
+        guard let source = current, let latest = source.latest else { return }
 
         let width = CGFloat(CVPixelBufferGetWidth(latest)), height = CGFloat(CVPixelBufferGetHeight(latest))
+        let perPointX = width / source.frame.width, perPointY = height / source.frame.height
         // Whole pixels keep text sharp while the view moves.
-        let crop = CGRect(x: ((center.x - 0.5 / zoomNow) * width).rounded(),
-                          y: ((center.y - 0.5 / zoomNow) * height).rounded(),
-                          width: width / zoomNow, height: height / zoomNow)
+        let crop = CGRect(x: ((viewRect.minX - source.frame.minX) * perPointX).rounded(),
+                          y: ((viewRect.minY - source.frame.minY) * perPointY).rounded(),
+                          width: viewRect.width * perPointX, height: viewRect.height * perPointY)
         let origin = crop.origin
         let pinnedFrame = pinned?.latest == nil ? nil : pinned?.frame
-        guard fresh || crop != lastCrop || pinned?.fresh == true || pinnedFrame != lastPinnedFrame,
+        guard source.fresh || source !== lastSource || crop != lastCrop || pinned?.fresh == true || pinnedFrame != lastPinnedFrame,
               video.isReadyForMoreMediaData, let pool = adaptor.pixelBufferPool else { return }
 
         var made: CVPixelBuffer?
@@ -197,10 +215,12 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
             .transformed(by: CGAffineTransform(scaleX: output.width / crop.width, y: output.height / crop.height))
             .cropped(to: CGRect(origin: .zero, size: output))
         if let pinnedFrame, let picture = pinned?.latest {
-            // Same place and proportions as on the display, so it looks as it does in a normal recording.
-            let scaleX = output.width / displayFrame.width, scaleY = output.height / displayFrame.height
-            let spot = CGRect(x: (pinnedFrame.minX - displayFrame.minX) * scaleX,
-                              y: (displayFrame.maxY - pinnedFrame.maxY) * scaleY,
+            // Same place and proportions as on its display, so it looks as it does in a normal recording.
+            let middle = CGPoint(x: pinnedFrame.midX, y: pinnedFrame.midY)
+            let home = displays.first { $0.frame.contains(middle) }?.frame ?? displayFrame
+            let scaleX = output.width / home.width, scaleY = output.height / home.height
+            let spot = CGRect(x: (pinnedFrame.minX - home.minX) * scaleX,
+                              y: (home.maxY - pinnedFrame.maxY) * scaleY,
                               width: pinnedFrame.width * scaleX, height: pinnedFrame.height * scaleY)
             let overlay = CIImage(cvPixelBuffer: picture)
             image = overlay
@@ -216,28 +236,40 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
             started = true
         }
         if adaptor.append(frame, withPresentationTime: time) {
-            fresh = false
+            source.fresh = false
+            lastSource = source
             pinned?.fresh = false
             lastCrop = crop
             lastPinnedFrame = pinnedFrame
         }
     }
 
-    /// Keeps the pointer in the exact middle of the view. Near an edge of the display a view that
-    /// size would run off it, so the view either zooms in until it fits (if that's turned on) or
-    /// stops at the edge and lets the pointer move off centre.
+    /// Picks the display the pointer is on and puts the pointer in the exact middle of the view.
+    /// Near an edge of that display a full-size view would run off it, so the view either shrinks
+    /// until it fits (zooming in closer, if that's turned on) or stops at the edge and lets the
+    /// pointer move off centre.
     private func moveView() {
-        guard let location = CGEvent(source: nil)?.location, displayFrame.width > 0, displayFrame.height > 0 else { return }
-        let pointer = CGPoint(x: min(max((location.x - displayFrame.minX) / displayFrame.width, 0), 1),
-                              y: min(max((location.y - displayFrame.minY) / displayFrame.height, 0), 1))
-        zoomNow = zoom
-        if closerAtEdges {
-            // The view is the display's shape, so the nearest edge decides how big it can be.
-            let room = min(pointer.x, 1 - pointer.x, pointer.y, 1 - pointer.y)
-            zoomNow = min(max(zoom, Self.closest), max(zoom, 0.5 / max(room, 0.001)))
+        guard let location = CGEvent(source: nil)?.location else { return }
+        if let under = displays.first(where: { $0.latest != nil && $0.frame.contains(location) }) {
+            current = under
+        } else if current == nil {
+            current = displays.first { $0.latest != nil }
         }
-        let half = 0.5 / zoomNow         // half the view, as a fraction of the display
-        func clamp(_ value: CGFloat) -> CGFloat { min(max(value, half), 1 - half) }
-        center = CGPoint(x: clamp(pointer.x), y: clamp(pointer.y))
+        guard let frame = current?.frame, frame.width > 0, frame.height > 0 else { return }
+        let pointer = CGPoint(x: min(max(location.x, frame.minX), frame.maxX),
+                              y: min(max(location.y, frame.minY), frame.maxY))
+
+        // A display smaller than the view shows as much as it has.
+        var scale = min(1, frame.width / view.width, frame.height / view.height)
+        if closerAtEdges {
+            let roomX = min(pointer.x - frame.minX, frame.maxX - pointer.x)
+            let roomY = min(pointer.y - frame.minY, frame.maxY - pointer.y)
+            let least = zoom / max(zoom, Self.closest)
+            scale = max(least, min(scale, 2 * roomX / view.width, 2 * roomY / view.height))
+        }
+        let size = CGSize(width: view.width * scale, height: view.height * scale)
+        viewRect = CGRect(x: min(max(pointer.x - size.width / 2, frame.minX), frame.maxX - size.width),
+                          y: min(max(pointer.y - size.height / 2, frame.minY), frame.maxY - size.height),
+                          width: size.width, height: size.height)
     }
 }
