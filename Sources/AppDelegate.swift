@@ -336,8 +336,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         switch state.mode {
         case .screen:
-            let screen = bar.screen ?? NSScreen.main ?? NSScreen.screens[0]
-            begin(.screen(screen.displayID))
+            guard NSScreen.screens.count > 1 else {
+                let screen = bar.screen ?? NSScreen.main ?? NSScreen.screens[0]
+                begin(.screen(screen.displayID))
+                break
+            }
+            // With more than one display, ask which. Passing its frame brings the camera onto it.
+            state.phase = .picking
+            bar.hide()
+            OverlayPicker.pickScreen { [weak self] picked in
+                guard let self else { return }
+                self.bar.show()
+                if let picked { self.begin(.screen(picked.id), frame: picked.frame) } else { self.state.phase = .idle }
+            }
         case .zoom:
             let screen = bar.screen ?? NSScreen.main ?? NSScreen.screens[0]
             begin(.zoom(screen.displayID))
@@ -367,6 +378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         state.phase = .starting
 
         // Bring the camera inside what's being recorded so it isn't cropped out.
+        var countdownScreen: NSScreen?
         if var area = frame {
             if case .window = target, NSColor(hex: state.windowBackground) != nil {
                 area = area.insetBy(dx: -Recorder.backgroundPadding, dy: -Recorder.backgroundPadding)
@@ -377,10 +389,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 cocoa = cocoa.intersection(screen.frame)
             }
             bubble.moveInto(cocoa)
+            countdownScreen = NSScreen.screens.first { $0.frame.contains(center) }
         }
 
         Task {
-            guard await countdown.run(seconds: state.countdown, on: bar.screen) else {
+            guard await countdown.run(seconds: state.countdown, on: countdownScreen ?? bar.screen) else {
                 state.phase = .idle
                 bubble.returnHome()
                 return
