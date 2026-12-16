@@ -85,7 +85,29 @@ final class AppState: ObservableObject {
     @Published var cameraOn: Bool { didSet { defaults.set(cameraOn, forKey: "cameraOn") } }
     @Published var micOn: Bool { didSet { defaults.set(micOn, forKey: "micOn") } }
     @Published var systemAudio: Bool { didSet { defaults.set(systemAudio, forKey: "systemAudio") } }
-    @Published var folder: URL? { didSet { defaults.set(folder?.path, forKey: "folderPath") } }
+    @Published var folder: URL? {
+        didSet {
+            defaults.set(folder?.path, forKey: "folderPath")
+            if let folder { remember(folder) }
+        }
+    }
+    /// Save folders used lately, newest first, for hopping between projects.
+    @Published var recentFolders: [URL] = [] {
+        didSet { defaults.set(recentFolders.map(\.path), forKey: "recentFolders") }
+    }
+
+    private func remember(_ folder: URL) {
+        let path = folder.standardizedFileURL.path
+        guard recentFolders.first?.standardizedFileURL.path != path else { return }
+        recentFolders = Array(([folder] + recentFolders.filter { $0.standardizedFileURL.path != path }).prefix(8))
+    }
+
+    /// Menu title for a save folder: its name, plus its parent when two share a name.
+    func title(for folder: URL) -> String {
+        let name = folder.lastPathComponent
+        let twins = recentFolders.filter { $0.lastPathComponent == name }.count
+        return twins > 1 ? "\(folder.deletingLastPathComponent().lastPathComponent) / \(name)" : name
+    }
 
     // Camera frame
     /// Height of the camera video in points; the slider by the camera sets it.
@@ -169,6 +191,8 @@ final class AppState: ObservableObject {
                 folder = URL(fileURLWithPath: path, isDirectory: true)
             }
         }
+        recentFolders = (defaults.stringArray(forKey: "recentFolders") ?? []).map { URL(fileURLWithPath: $0, isDirectory: true) }
+        if let folder { remember(folder) }
     }
 
     var elapsedText: String {

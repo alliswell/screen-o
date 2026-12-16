@@ -111,7 +111,7 @@ struct ControlBarView: View {
     private var folderHint: String {
         guard let folder = state.folder else { return "Choose the Google Drive folder to save into" }
         let name = folder.lastPathComponent
-        return "Saving to \(name.count > 28 ? String(name.prefix(27)) + "…" : name) · click to change"
+        return "Saving to \(name.count > 28 ? String(name.prefix(27)) + "…" : name) · click to switch folders"
     }
 
     private var recordHint: String {
@@ -185,10 +185,38 @@ struct ControlBarView: View {
                 Toggle("Also Record Computer Audio", isOn: $state.systemAudio)
             }
         }
-        IconButton(symbol: state.folder == nil ? "folder.badge.questionmark" : "folder",
-                   help: folderHint, hint: $hint) {
-            app.chooseFolder()
+        Menu {
+            // Folders that have gone (renamed, Drive not running) are left out.
+            let folders = state.recentFolders.filter { FileManager.default.fileExists(atPath: $0.path) }
+            if !folders.isEmpty {
+                Section("Save Recordings To") {
+                    ForEach(folders, id: \.path) { folder in
+                        Button {
+                            state.folder = folder
+                        } label: {
+                            if folder.standardizedFileURL.path == state.folder?.standardizedFileURL.path {
+                                Label(state.title(for: folder), systemImage: "checkmark")
+                            } else {
+                                Text(state.title(for: folder))
+                            }
+                        }
+                    }
+                }
+                Divider()
+            }
+            Button("Choose Another Folder…") { app.chooseFolder() }
+            Button("Open Save Folder") { app.openFolder() }
+                .disabled(state.folder == nil)
+        } label: {
+            Image(systemName: state.folder == nil ? "folder.badge.questionmark" : "folder")
+                .font(.system(size: 15, weight: .medium))
+                .frame(width: 34, height: 34)
+                .contentShape(Circle())
         }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .hint(folderHint, $hint)
 
         Menu {
             Picker("Countdown", selection: $state.countdown) {
