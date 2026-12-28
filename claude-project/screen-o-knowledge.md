@@ -21,8 +21,10 @@ A menu-bar screen recorder for macOS. A floating control bar starts recordings; 
 - Window mode can draw a solid colour background behind the app.
 - Click highlights: a yellow ring drawn on screen at each click while recording.
 - Hide desktop icons in recordings.
+- Drawing while recording: freehand, arrow and box in four colours, with undo and clear. Marks stay up when drawing is turned off and go when the recording ends.
+- The folder button on the bar switches between recent save folders.
 - Recent Recordings in the menu (entries whose files are gone are pruned).
-- Shortcuts: Control-Option-Command-R record/stop, Control-Option-Command-P pause.
+- Shortcuts: Control-Option-Command-R record/stop, Control-Option-Command-P pause, Control-Option-Command-A draw. While drawing, Esc stops and Command-Z undoes.
 
 ## Build, install, release
 - `./build.sh` builds with swiftc into `~/Library/Caches/screen-o-build`, installs `~/Applications/Screen-o.app`, quits the running copy and opens the new one (`--no-open` skips opening).
@@ -42,6 +44,7 @@ A menu-bar screen recorder for macOS. A floating control bar starts recordings; 
 | `Recorder.swift` | ScreenCaptureKit capture. `CaptureTarget` (screen, area, window, zoom) and `CaptureOptions` |
 | `ZoomWriter.swift` | Zoom mode's own video writer: `DisplayFeed`, `PinnedWindow`, `ZoomWriter` |
 | `ClickHighlighter.swift` | The on-screen click ring |
+| `Annotator.swift` | Drawing on screen while recording: one see-through window per display |
 | `CameraBubble.swift`, `CameraSettings.swift` | Camera bubble and its settings |
 | `Pickers.swift` | Full-screen overlays for picking an area, a window or a display |
 | `Countdown.swift`, `ResultPanel.swift`, `HotKeys.swift`, `DriveLink.swift` | Countdown, result card, global shortcuts, Drive share link |

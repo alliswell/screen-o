@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let bubble = CameraBubbleController()
     private let countdown = Countdown()
     private let clicks = ClickHighlighter()
+    let annotator = Annotator()
     private var bar: ControlBarController!
     private var result: ResultPanelController!
     private var statusItem: NSStatusItem!
@@ -33,9 +34,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setUpStatusItem()
         state.launchAtLogin = SMAppService.mainApp.status == .enabled
         // Click rings are drawn on screen for as long as a recording is running.
-        state.$phase.combineLatest(state.$clickHighlights).sink { [weak self] phase, wanted in
-            if phase == .recording && wanted { self?.clicks.start() } else { self?.clicks.stop() }
+        // Not while drawing, where every stroke would set one off.
+        state.$phase.combineLatest(state.$clickHighlights, annotator.$drawing).sink { [weak self] phase, wanted, drawing in
+            if phase == .recording && wanted && !drawing { self?.clicks.start() } else { self?.clicks.stop() }
         }.store(in: &subscriptions)
+
+        state.$phase.dropFirst().filter { $0 != .recording }
+            .sink { [weak self] _ in self?.annotator.end() }.store(in: &subscriptions)
 
         recorder.onUnexpectedStop = { [weak self] in self?.stopRecording() }
         bubble.onUnavailable = { [weak self] in self?.state.cameraOn = false }
@@ -61,7 +66,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // The bar's width changes between idle / recording / paused / saving.
         state.$phase.dropFirst().map { _ in () }
-            .merge(with: state.$paused.dropFirst().map { _ in () })
+            .merge(with: state.$paused.dropFirst().map { _ in () },
+                   annotator.$drawing.dropFirst().map { _ in () },
+                   annotator.$hasMarks.dropFirst().map { _ in () })
             .sink { [weak self] in
                 DispatchQueue.main.async {
                     guard let self, self.bar.isVisible else { return }
@@ -85,11 +92,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self else { return }
                 if self.bar.isVisible { self.bar.resize() }
                 self.bubble.screensChanged()
+                self.annotator.screensChanged()
             }.store(in: &subscriptions)
 
-        // Work from any app: record/stop and pause/resume.
+        // Work from any app: record/stop, pause/resume and draw.
         HotKeys.register(id: 1, keyCode: kVK_ANSI_R) { [weak self] in self?.toggleRecording() }
         HotKeys.register(id: 2, keyCode: kVK_ANSI_P) { [weak self] in self?.togglePause() }
+        HotKeys.register(id: 3, keyCode: kVK_ANSI_A) { [weak self] in self?.toggleDrawing() }
 
         showBar()
     }
@@ -462,6 +471,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             tick()
         }
+    }
+
+    /// The pencil button and the drawing shortcut.
+    func toggleDrawing() {
+        guard state.phase == .recording else { return }
+        annotator.toggle()
+        if annotator.drawing && !bar.isVisible { showBar() }   // the tools are on it
     }
 
     private func endTiming() {

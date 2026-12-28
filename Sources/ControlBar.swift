@@ -66,6 +66,7 @@ struct IconButton: View {
 
 struct ControlBarView: View {
     @ObservedObject var state: AppState
+    @ObservedObject var annotator: Annotator
     unowned let app: AppDelegate
     @State private var hint: String?
 
@@ -91,6 +92,8 @@ struct ControlBarView: View {
         .fixedSize()
         .onChange(of: state.phase) { _, _ in hint = nil }
         .onChange(of: state.paused) { _, _ in hint = nil }
+        .onChange(of: annotator.drawing) { _, _ in hint = nil }
+        .onChange(of: annotator.hasMarks) { _, _ in hint = nil }
     }
 
     @ViewBuilder private var hintLabel: some View {
@@ -314,6 +317,7 @@ struct ControlBarView: View {
                    hint: $hint) { app.togglePause() }
         IconButton(symbol: "arrow.counterclockwise", help: "Start this recording over", hint: $hint) { app.restart() }
         IconButton(symbol: "trash", help: "Discard this recording", hint: $hint) { app.discard() }
+        annotationControls
 
         Button(action: { app.stopRecording() }) {
             HStack(spacing: 7) {
@@ -331,6 +335,42 @@ struct ControlBarView: View {
         .hint("Stop, save and copy the link (\(HotKeys.recordLabel))", $hint)
     }
 
+    /// The pencil, plus the drawing tools while it's on. Undo and clear stay for as long as there's something drawn.
+    @ViewBuilder private var annotationControls: some View {
+        HStack(spacing: 2) {
+            IconButton(symbol: "pencil.tip.crop.circle", active: annotator.drawing,
+                       help: (annotator.drawing ? "Stop drawing and use the mouse normally" : "Draw on the screen") + " (\(HotKeys.drawLabel))",
+                       hint: $hint) { app.toggleDrawing() }
+            if annotator.drawing {
+                ForEach(AnnotationTool.allCases, id: \.self) { tool in
+                    IconButton(symbol: tool.symbol, active: annotator.tool == tool, help: tool.help, hint: $hint) {
+                        annotator.tool = tool
+                    }
+                }
+                ForEach(Annotator.colors.indices, id: \.self) { index in
+                    Button { annotator.colorIndex = index } label: {
+                        Circle().fill(Color(nsColor: Annotator.colors[index].color))
+                            .frame(width: 16, height: 16)
+                            .padding(3)
+                            .overlay(Circle().strokeBorder(annotator.colorIndex == index ? Color.primary : .clear, lineWidth: 2))
+                            .frame(width: 26, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .hint(Annotator.colors[index].name, $hint)
+                    .accessibilityLabel(Annotator.colors[index].name)
+                }
+            }
+            if annotator.hasMarks {
+                IconButton(symbol: "arrow.uturn.backward", help: annotator.drawing ? "Undo the last mark (⌘Z)" : "Undo the last mark",
+                           hint: $hint) { annotator.undo() }
+                IconButton(symbol: "eraser", help: "Clear the drawing", hint: $hint) { annotator.clear() }
+            }
+        }
+        .padding(3)
+        .background(Color.primary.opacity(annotator.drawing || annotator.hasMarks ? 0.08 : 0), in: Capsule())
+    }
+
     @ViewBuilder private var savingControls: some View {
         ProgressView().controlSize(.small)
         Text("Saving…")
@@ -346,7 +386,7 @@ final class ControlBarController {
     private var placed = false
 
     init(state: AppState, app: AppDelegate) {
-        host = FirstMouseHostingView(rootView: ControlBarView(state: state, app: app))
+        host = FirstMouseHostingView(rootView: ControlBarView(state: state, annotator: app.annotator, app: app))
         panel = FloatingPanel(size: host.fittingSize)
         panel.contentView = host
     }
