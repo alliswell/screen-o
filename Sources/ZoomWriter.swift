@@ -79,6 +79,8 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
     // Everything below is touched only on `queue`.
     private var current: DisplayFeed?    // the display the pointer is on
     private var viewRect = CGRect.zero   // what's shown, in global points
+    private var held: CGRect?            // where the view is being kept, while drawing
+    private var glide: (from: CGRect, start: CFTimeInterval)?
     private var lastCrop: CGRect?
     private var lastSource: DisplayFeed?
     private var lastPinnedFrame: CGRect?
@@ -244,20 +246,75 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
         }
     }
 
-    /// Picks the display the pointer is on and puts the pointer in the exact middle of the view.
-    /// Near an edge of that display a full-size view would run off it, so the view either shrinks
-    /// until it fits (zooming in closer, if that's turned on) or stops at the edge and lets the
-    /// pointer move off centre.
-    private func moveView() {
-        guard let location = CGEvent(source: nil)?.location else { return }
-        if let under = displays.first(where: { $0.latest != nil && $0.frame.contains(location) }) {
-            current = under
-        } else if current == nil {
-            current = displays.first { $0.latest != nil }
+    /// Stops following and keeps the view where it is, so it doesn't swim about while drawing.
+    /// If `point` (global, top-left origin) is out of view, the view goes there first.
+    func hold(at point: CGPoint) {
+        queue.async { [self] in
+            if let held, held.contains(point) { return }
+            guard let display = displays.first(where: { $0.frame.contains(point) }) else { return }
+            held = view(around: point, on: display.frame)
+            startGlide()
         }
-        guard let frame = current?.frame, frame.width > 0, frame.height > 0 else { return }
-        let pointer = CGPoint(x: min(max(location.x, frame.minX), frame.maxX),
-                              y: min(max(location.y, frame.minY), frame.maxY))
+    }
+
+    /// Goes back to following the pointer.
+    func release() {
+        queue.async { [self] in
+            guard held != nil else { return }
+            held = nil
+            startGlide()
+        }
+    }
+
+    /// The view being held, if any. A new writer takes this over when a paused recording resumes.
+    var heldView: CGRect? {
+        get { queue.sync { held } }
+        set { queue.sync { held = newValue } }
+    }
+
+    private func startGlide() {
+        guard !viewRect.isEmpty else { return }
+        glide = (viewRect, CACurrentMediaTime())
+    }
+
+    /// Follows the pointer onto whichever display it's on, unless the view is being held.
+    private func moveView() {
+        let target: CGRect
+        if let held {
+            let middle = CGPoint(x: held.midX, y: held.midY)
+            current = displays.first { $0.frame.contains(middle) } ?? current
+            target = held
+        } else {
+            guard let location = CGEvent(source: nil)?.location else { return }
+            if let under = displays.first(where: { $0.latest != nil && $0.frame.contains(location) }) {
+                current = under
+            } else if current == nil {
+                current = displays.first { $0.latest != nil }
+            }
+            guard let frame = current?.frame, frame.width > 0, frame.height > 0 else { return }
+            target = view(around: location, on: frame)
+        }
+        viewRect = target
+
+        // Glide into and out of a hold rather than jumping, unless it means changing display.
+        guard let (from, start) = glide else { return }
+        let progress = (CACurrentMediaTime() - start) / 0.35
+        guard progress < 1, current?.frame.contains(CGPoint(x: from.midX, y: from.midY)) == true else {
+            glide = nil
+            return
+        }
+        let t = CGFloat(progress * progress * (3 - 2 * progress))
+        func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * t }
+        viewRect = CGRect(x: mix(from.minX, target.minX), y: mix(from.minY, target.minY),
+                          width: mix(from.width, target.width), height: mix(from.height, target.height))
+    }
+
+    /// The view with `point` in its exact middle. Near an edge of the display a full-size view would
+    /// run off it, so the view either shrinks until it fits (zooming in closer, if that's turned on)
+    /// or stops at the edge and lets the point move off centre.
+    private func view(around point: CGPoint, on frame: CGRect) -> CGRect {
+        let pointer = CGPoint(x: min(max(point.x, frame.minX), frame.maxX),
+                              y: min(max(point.y, frame.minY), frame.maxY))
 
         // A display smaller than the view shows as much as it has.
         var scale = min(1, frame.width / view.width, frame.height / view.height)
@@ -268,8 +325,8 @@ final class ZoomWriter: NSObject, SCStreamOutput, @unchecked Sendable {
             scale = max(least, min(scale, 2 * roomX / view.width, 2 * roomY / view.height))
         }
         let size = CGSize(width: view.width * scale, height: view.height * scale)
-        viewRect = CGRect(x: min(max(pointer.x - size.width / 2, frame.minX), frame.maxX - size.width),
-                          y: min(max(pointer.y - size.height / 2, frame.minY), frame.maxY - size.height),
-                          width: size.width, height: size.height)
+        return CGRect(x: min(max(pointer.x - size.width / 2, frame.minX), frame.maxX - size.width),
+                      y: min(max(pointer.y - size.height / 2, frame.minY), frame.maxY - size.height),
+                      width: size.width, height: size.height)
     }
 }

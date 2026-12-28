@@ -42,6 +42,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         state.$phase.dropFirst().filter { $0 != .recording }
             .sink { [weak self] _ in self?.annotator.end() }.store(in: &subscriptions)
 
+        // In zoom mode the view keeps still from the first stroke until drawing is turned off.
+        annotator.onStroke = { [weak self] point in
+            self?.recorder.holdView(at: CGPoint(x: point.x, y: NSScreen.primaryHeight - point.y))
+        }
+        annotator.$drawing.dropFirst().filter { !$0 }
+            .sink { [weak self] _ in self?.recorder.releaseView() }.store(in: &subscriptions)
+
         recorder.onUnexpectedStop = { [weak self] in self?.stopRecording() }
         bubble.onUnavailable = { [weak self] in self?.state.cameraOn = false }
         bubble.menuProvider = { [weak self] in self?.bubbleMenu() ?? NSMenu() }

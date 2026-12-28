@@ -21,7 +21,7 @@ A menu-bar screen recorder for macOS. A floating control bar starts recordings; 
 - Window mode can draw a solid colour background behind the app.
 - Click highlights: a yellow ring drawn on screen at each click while recording.
 - Hide desktop icons in recordings.
-- Drawing while recording: freehand, arrow and box in four colours, with undo and clear. Marks stay up when drawing is turned off and go when the recording ends.
+- Drawing while recording: freehand, arrow and box in four colours, with undo and clear. Marks stay up when drawing is turned off and go when the recording ends. In zoom mode the view holds still from the first stroke until drawing is turned off (`ZoomWriter.hold`), so clicking the pencil doesn't freeze the view on the bar.
 - The folder button on the bar switches between recent save folders.
 - Recent Recordings in the menu (entries whose files are gone are pruned).
 - Shortcuts: Control-Option-Command-R record/stop, Control-Option-Command-P pause, Control-Option-Command-A draw. While drawing, Esc stops and Command-Z undoes.

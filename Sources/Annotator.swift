@@ -78,6 +78,7 @@ final class AnnotationView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         guard let annotator else { return }
+        if let window { annotator.onStroke?(window.convertPoint(toScreen: event.locationInWindow)) }
         current = AnnotationMark(tool: annotator.tool, color: annotator.color,
                                  points: [convert(event.locationInWindow, from: nil)])
     }
@@ -131,6 +132,9 @@ final class Annotator: ObservableObject {
     @Published var colorIndex = 0
 
     var color: NSColor { Self.colors[colorIndex].color }
+
+    /// Called as each stroke begins, with where it starts in Cocoa screen coordinates.
+    var onStroke: ((NSPoint) -> Void)?
 
     private var panels: [NSPanel] = []
     private var history: [AnnotationView] = []   // which display each mark went on, for undo

@@ -28,7 +28,7 @@ Quit Screen-o from its menu bar item, then delete `/Applications/Screen-o.app`. 
 ## Features
 
 - **Four capture modes:** the entire screen, one app's window, a selected area, or a zoomed-in view (125–400%) that keeps the pointer in the middle of the frame, optionally zooming in closer near the screen's edges so it stays centred there too.
-- **Draw while recording:** click the pencil on the bar to sketch freehand, or add arrows and boxes in four colors. Esc goes back to the normal mouse and leaves the marks up; ⌘Z undoes the last one, and the eraser clears them all.
+- **Draw while recording:** click the pencil on the bar to sketch freehand, or add arrows and boxes in four colors. Esc goes back to the normal mouse and leaves the marks up; ⌘Z undoes the last one, and the eraser clears them all. In the zoomed-in view, the picture holds still from your first stroke until you stop drawing.
 - **Recent save folders:** click the folder on the bar to switch between folders you've saved into lately, handy for keeping projects apart.
 - **Camera bubble:** shows your camera on screen while you record, with a choice of shape and style, optional white border, mirroring, snap-to-corners, and a fill-the-screen toggle.
 - **Audio:** microphone, with the option to also record computer audio.

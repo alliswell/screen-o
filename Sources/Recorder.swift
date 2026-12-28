@@ -44,6 +44,9 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
     private var stream: SCStream?
     private var output: SCRecordingOutput?
     private var zoomWriter: ZoomWriter?
+    // Zoom mode: the held view, or where to hold it, carried across a pause.
+    private var heldView: CGRect?
+    private var heldPoint: CGPoint?
     private var sideStreams: [SCStream] = []   // zoom mode: the other displays and the camera
     private var finished = false
     private var segments: [URL] = []
@@ -65,12 +68,30 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         self.options = options
         segments = []
         outputSize = nil
+        releaseView()
         do {
             try await startSegment()
         } catch {
             self.target = nil
             throw error
         }
+    }
+
+    /// Zoom mode: stop following the pointer, with `point` (global, top-left origin) in view.
+    func holdView(at point: CGPoint) {
+        if let zoomWriter {
+            zoomWriter.hold(at: point)
+        } else if heldView?.contains(point) != true, heldPoint == nil {   // drawing while paused
+            heldView = nil
+            heldPoint = point
+        }
+    }
+
+    /// Zoom mode: follow the pointer again.
+    func releaseView() {
+        heldView = nil
+        heldPoint = nil
+        zoomWriter?.release()
     }
 
     func pause() async { await finishSegment() }
@@ -275,6 +296,8 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
                 await stopSideStreams()
                 throw error
             }
+            if let heldPoint { writer.hold(at: heldPoint) } else { writer.heldView = heldView }
+            heldPoint = nil
             zoomWriter = writer
         } else {
             let recording = SCRecordingOutputConfiguration()
@@ -301,6 +324,7 @@ final class Recorder: NSObject, SCStreamDelegate, SCRecordingOutputDelegate {
         await stopSideStreams()
         if let zoomWriter {
             self.zoomWriter = nil
+            heldView = zoomWriter.heldView
             await zoomWriter.finish()
             return
         }
