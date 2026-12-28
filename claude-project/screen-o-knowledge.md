@@ -1,12 +1,12 @@
 # Screen-o: project knowledge
 
-Last updated 2026-12-11, at release 1.0 beta 4.
+Last updated 2026-12-28, at release 1.0 beta 5.
 
 ## What it is
 A menu-bar screen recorder for macOS. A floating control bar starts recordings; a camera bubble can sit on top of the screen; finished videos are saved as .mp4 into a Google Drive for desktop folder and the Drive share link is copied to the clipboard.
 
 - Repo: https://github.com/alliswell/screen-o (private), branch `main`
-- Latest release: v1.0-beta.4 (pre-release). Older betas are deleted as each new one ships.
+- Latest release: v1.0-beta.5 (pre-release). Older betas are deleted as each new one ships.
 - Local checkout: `~/Developer/Screen-o`
 - Installed app: `~/Applications/Screen-o.app`
 
@@ -31,7 +31,7 @@ A menu-bar screen recorder for macOS. A floating control bar starts recordings; 
 - `./package.sh 1.0-beta.N` builds a universal (arm64 + x86_64), ad-hoc signed zip at `dist/Screen-o-1.0-beta.N.zip` (dist/ is git-ignored).
 - Not notarized: first open needs System Settings → Privacy & Security → Open Anyway. The README's Install section explains it.
 - Release: `gh release create v1.0-beta.N dist/Screen-o-1.0-beta.N.zip --title "Screen-o 1.0 beta N" --prerelease --target main --notes-file <notes>`. Notes follow the same shape each time: one-line summary, Download, First open, then New / Fixed lists.
-- Bump `CFBundleVersion` in Info.plist for each beta (it is 4 at beta 4). `CFBundleShortVersionString` stays 1.0.
+- Bump `CFBundleVersion` in Info.plist for each beta (it is 5 at beta 5). `CFBundleShortVersionString` stays 1.0.
 - The signing identity named in build.sh ("Screenie Local Signing") does not exist on the machines; builds fall back to ad-hoc signing.
 
 ## Source layout (Sources/)
